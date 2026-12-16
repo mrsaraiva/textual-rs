@@ -7,6 +7,13 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Changed: declared MSRV corrected to Rust 1.88
+
+`rust-version` said 1.85, but the crate already needed 1.88 (let-chains in
+`src/runtime`, and the `time` dependency requires 1.88). The declaration and
+README now match what actually builds; `cargo +1.88.0 check --all-targets` is
+clean.
+
 ### Changed: frame-time and key-to-frame latency improvements (PRs #29, #30)
 
 Contributed by Trey Aspelund. No behavior change: pty_parity 186/186, visual

@@ -20,7 +20,7 @@ reactive state and an event/message runtime, a faithful Rust port of Python's
 ## Compatibility
 
 Runs on Linux, macOS, and Windows. True color, Unicode, and mouse work on modern
-terminals. **Minimum Supported Rust Version: 1.85** (Rust 2024 edition). Built on
+terminals. **Minimum Supported Rust Version: 1.88** (Rust 2024 edition). Built on
 [`rich-rs`](https://crates.io/crates/rich-rs) for rendering and
 [`crossterm`](https://crates.io/crates/crossterm) for terminal I/O.
 
