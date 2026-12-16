@@ -287,8 +287,11 @@ impl App {
         let mut next =
             FrameBuffer::from_renderable(&self.console, &self.options, renderable, base_style);
         // Match the tree path: pre-blend `dim` before diffing (Python's global
-        // ANSIToTruecolor filter semantics).
-        next.preblend_dim();
+        // ANSIToTruecolor filter semantics). The filter is disabled in native
+        // ANSI mode, so `dim` then reaches the terminal as SGR 2.
+        if !self.native_ansi_color() {
+            next.preblend_dim();
+        }
         let now = std::time::Instant::now();
         let dt_ms = now.duration_since(self.last_render_at).as_millis();
         self.last_render_at = now;
@@ -365,7 +368,7 @@ impl App {
         let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
             dark: self.dark_mode,
             inline: self.app_inline,
-            ansi: self.app_ansi,
+            ansi: self.native_ansi_color(),
             nocolor: self.app_nocolor,
         });
 
@@ -487,7 +490,11 @@ impl App {
         // Python applies the `ANSIToTruecolor` line filter to every strip; the
         // dim-attribute pre-blend must run on the composed frame BEFORE diffing
         // so live output matches the tree-render path (see `preblend_dim`).
-        next.preblend_dim();
+        // Python disables that filter in native ANSI mode
+        // (`enabled=not native_ansi_color`), keeping `dim` as SGR 2.
+        if !self.native_ansi_color() {
+            next.preblend_dim();
+        }
 
         let now = std::time::Instant::now();
         let dt_ms = now.duration_since(self.last_render_at).as_millis();
@@ -2864,8 +2871,11 @@ fn render_tree_to_frame_with_debug_and_stylesheet(
     // Python applies the `ANSIToTruecolor` line filter to every rendered strip,
     // which (among other things) pre-blends `dim` into the fg colour. Mirror it
     // as a whole-frame pass once composition is complete (every cell carries its
-    // final surface bg by now).
-    frame.preblend_dim();
+    // final surface bg by now). The filter is disabled in native ANSI mode
+    // (the `:ansi` runtime pseudo the caller installed), keeping `dim` native.
+    if !crate::css::native_ansi_active() {
+        frame.preblend_dim();
+    }
 
     frame
 }

@@ -214,6 +214,9 @@ impl FrameBuffer {
     /// (falling back to the frame's base background), and the `dim` attribute
     /// is stripped. Cells without a foreground colour keep their `dim` flag,
     /// exactly as Python's filter only rewrites styles with a `color` set.
+    ///
+    /// Callers skip this pass in native ANSI mode, where Python's filter is
+    /// disabled and `dim` is emitted as the real terminal attribute.
     pub(crate) fn preblend_dim(&mut self) {
         const DIM_FACTOR: f32 = 0.66;
         fn rgb_of(color: rich_rs::SimpleColor) -> Option<(u8, u8, u8)> {

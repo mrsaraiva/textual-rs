@@ -51,6 +51,46 @@ previous one (it used to do nothing). Away from column 0 it deletes from the
 cursor to the start of the current (wrapped) line, ignoring the selection
 anchor, as Python does. Each case is a single undoable edit.
 
+### Fixed: text opacity under native ANSI dims instead of blending RGB (Python 8.2.7)
+
+Ports Python Textual 8.2.7 (PR #6546). Native ANSI mode used to blend
+`text-opacity` into new RGB foreground colors, and the frame `dim` pre-blend
+turned `dim` into RGB as well.
+
+- On the terminal-default background, an opacity of 50% or less now sets the
+  `dim` attribute and keeps the foreground as is. Above 50% the text is left
+  untouched. This matches Python's `opacity <= 0.5` check. Segments over a
+  painted background still blend, as in Python. 0% still blanks the text.
+- The frame `dim` pre-blend (the dim half of Python's `ANSIToTruecolor`
+  filter) is skipped in native ANSI mode, so `dim` reaches the terminal as
+  SGR 2.
+- `TextOpacity::process_segments_with_native_ansi` and
+  `TextOpacity::native_ansi_dims` mirror Python's new `native_ansi` parameter.
+  `process_segments` is unchanged.
+- Truecolor mode is unchanged.
+
+### Added: native-ANSI theme mode follows the theme (Python 8.2.5)
+
+Ports Python Textual 8.2.5 (PR #6513). Native ANSI mode is now resolved per
+frame instead of being fixed at startup.
+
+- `App::set_ansi_color(Option<bool>)` / `App::ansi_color()` mirror Python
+  `App.ansi_color`. `None` (the default) follows the active theme's `ansi`
+  flag; `Some(true)` / `Some(false)` force native ANSI on or off.
+- `App::native_ansi_color()` mirrors Python `App.native_ansi_color`
+  (`ansi_color.unwrap_or(current_theme.ansi)`). It drives the `:ansi`
+  pseudo-class and disables the ANSI-to-truecolor segment filter.
+- Switching to or from `ansi-dark` / `ansi-light` with `set_theme_by_name`,
+  or changing `ansi_color` at runtime, now restyles and repaints. `:ansi`
+  rules start or stop matching, and indexed colors stay native or are
+  converted.
+- `TEXTUAL_APP_ANSI=1` / `=0` and `set_css_runtime_pseudos(.., ansi, ..)` now
+  act as an explicit `ansi_color = Some(..)`, so they still win over the theme.
+- `App::frame_cell_style(x, y)` returns a rendered cell's full rich style
+  (colors as emitted, plus attributes) for Pilot tests.
+- Default apps are unchanged. The default themes have `ansi = false` and
+  `ansi_color` is `None`.
+
 ### Changed: declared MSRV corrected to Rust 1.88
 
 `rust-version` said 1.85, but the crate already needed 1.88 (let-chains in
