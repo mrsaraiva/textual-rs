@@ -101,15 +101,24 @@ fn should_dispatch_focused_help(
     last_source != current_source || last_markup != current_markup
 }
 
+/// Build the focused-help update for every mounted `HelpPanel`.
+///
+/// Both variants are sent from the runtime sender (not in the tree), so the
+/// router broadcasts them depth-first to every node. Python's `HelpPanel`
+/// watches `screen.focused` itself, so the panel is updated wherever it sits;
+/// a message sent FROM the help source would only bubble up the source's
+/// ancestors and never reach a `HelpPanel` mounted beside it (the panel is
+/// docked under the screen root by `action_show_help_panel`). The provider
+/// node stays in the payload (`source`) and as the message control.
 fn focused_help_message(current: Option<(NodeId, String)>) -> MessageEvent {
+    let sender = App::runtime_message_sender();
     if let Some((source, markup)) = current {
         MessageEvent::new(
-            source,
+            sender,
             crate::message::HelpPanelFocusedHelpChanged { source, markup },
         )
         .with_control(source)
     } else {
-        let sender = App::runtime_message_sender();
         MessageEvent::new(sender, crate::message::HelpPanelFocusedHelpCleared).with_control(sender)
     }
 }
@@ -4692,6 +4701,19 @@ impl App {
             }
             self.absorb_outcome(&mut binding_outcome, pending, InvalidationScope::Global);
 
+            // Focused-help changed (HelpPanel refresh), mirroring the live
+            // loop's per-pass `dispatch_focused_help_changed` so Pilot runs see
+            // the same HelpPanel content as a real session.
+            let mut focused_help_outcome = self.dispatch_focused_help_changed(root);
+            if focused_help_outcome.invalidation.layout
+                || focused_help_outcome.invalidation.style
+                || focused_help_outcome.repaint_requested
+                || !focused_help_outcome.messages.is_empty()
+            {
+                progressed = true;
+            }
+            self.absorb_outcome(&mut focused_help_outcome, pending, InvalidationScope::Global);
+
             // Reactive phase — drain widget-level runtime reactive entries
             // (those enqueued via `enqueue_runtime_reactive_entry`, e.g. a custom
             // widget bumping its own reactive in `on_message`/`on_button_pressed`),
@@ -7432,7 +7454,10 @@ mod tests {
     fn focused_help_message_emits_set_payload() {
         let source = node_id_from_ffi(7);
         let event = focused_help_message(Some((source, "## Source help".to_string())));
-        assert_eq!(event.sender, source);
+        // Broadcast from the runtime sender so a HelpPanel that is not an
+        // ancestor of the help source still receives it.
+        assert_eq!(event.sender, node_id_from_ffi(0));
+        assert_eq!(event.control, Some(source));
         assert!(
             event
                 .downcast_ref::<crate::message::HelpPanelFocusedHelpChanged>()

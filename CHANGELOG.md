@@ -7,6 +7,15 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: HelpPanel never showed the focused widget's help
+
+The runtime's focused-help update was sent from the help source widget, so it
+only bubbled up that widget's ancestors and never reached the `HelpPanel`
+mounted beside it under the screen root; the panel only ever saw the "cleared"
+update. Both updates are now broadcast from the runtime sender (the provider
+stays in the payload), and the headless `Pilot` pump runs the same
+focused-help step as the live loop.
+
 ### Added: TextArea `super+z`, `super+y` and `super+backspace`
 
 Python `TextArea.BINDINGS` binds `"ctrl+z,super+z"` to undo,
