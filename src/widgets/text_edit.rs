@@ -89,8 +89,8 @@ pub(crate) fn edit_command_from_key(key: &KeyEventData, multiline: bool) -> Opti
             unit: MoveUnit::Grapheme,
         }),
         KeyCode::Char('a') if ctrl_shortcut => Some(EditCommand::SelectAll),
-        // NOTE: undo/redo chords (ctrl+z, ctrl+shift+z, ctrl+y) are handled
-        // by the TextArea bindings/action path, not EditCommand.
+        // NOTE: undo/redo chords (ctrl+z, super+z, ctrl+y, super+y, ctrl+shift+z)
+        // are handled by the TextArea bindings/action path, not EditCommand.
         KeyCode::Char(ch) if (ctrl_shortcut || super_shortcut) && ch.eq_ignore_ascii_case(&'x') => {
             Some(EditCommand::Cut)
         }
@@ -115,7 +115,9 @@ pub(crate) fn edit_command_from_key(key: &KeyEventData, multiline: bool) -> Opti
         KeyCode::Insert if ctrl_shortcut => Some(EditCommand::Copy),
         KeyCode::Insert if shift && plain_or_shift => Some(EditCommand::Paste),
         KeyCode::Delete if shift && plain_or_shift => Some(EditCommand::Cut),
-        KeyCode::Backspace if super_shortcut && !multiline => Some(EditCommand::DeleteToStart),
+        // Python binds `super+backspace` to `delete_to_start_of_line` on both
+        // Input and TextArea ("ctrl+u,super+backspace").
+        KeyCode::Backspace if super_shortcut => Some(EditCommand::DeleteToStart),
         KeyCode::Backspace if ctrl_shortcut => Some(EditCommand::Backspace {
             unit: MoveUnit::Word,
         }),
@@ -369,5 +371,25 @@ mod tests {
             false,
         );
         assert_eq!(super_backspace, Some(EditCommand::DeleteToStart));
+    }
+
+    #[test]
+    fn super_backspace_deletes_to_line_start_in_single_and_multiline_editors() {
+        // Python `Input` and `TextArea` both bind "ctrl+u,super+backspace" to
+        // `delete_to_start_of_line`.
+        for multiline in [false, true] {
+            let super_backspace = edit_command_from_key(
+                &crate::keys::KeyEventData::from_crossterm(KeyEvent::new(
+                    KeyCode::Backspace,
+                    KeyModifiers::SUPER,
+                )),
+                multiline,
+            );
+            assert_eq!(
+                super_backspace,
+                Some(EditCommand::DeleteToStart),
+                "super+backspace (multiline={multiline})"
+            );
+        }
     }
 }

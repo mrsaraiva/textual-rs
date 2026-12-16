@@ -1401,8 +1401,11 @@ impl crate::widgets::Focus for TextArea {
 
     fn bindings(&self) -> Vec<BindingDecl> {
         vec![
-            BindingDecl::new("ctrl+z", "undo", "Undo").hidden(),
-            BindingDecl::new("ctrl+y", "redo", "Redo").hidden(),
+            // Python `TextArea.BINDINGS`: "ctrl+z,super+z" -> undo and
+            // "ctrl+y,super+y" -> redo. `ctrl+shift+z` is a Rust-side extra
+            // redo chord kept for editor familiarity.
+            BindingDecl::new("ctrl+z,super+z", "undo", "Undo").hidden(),
+            BindingDecl::new("ctrl+y,super+y", "redo", "Redo").hidden(),
             BindingDecl::new("ctrl+shift+z", "redo", "Redo").hidden(),
         ]
     }

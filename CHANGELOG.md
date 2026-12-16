@@ -7,6 +7,14 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: TextArea `super+z`, `super+y` and `super+backspace`
+
+Python `TextArea.BINDINGS` binds `"ctrl+z,super+z"` to undo,
+`"ctrl+y,super+y"` to redo and `"ctrl+u,super+backspace"` to
+`delete_to_start_of_line`. TextArea now accepts the `super` variants
+(`ctrl+shift+z` still redoes). `super+backspace` was previously limited to
+single-line editors (`Input`, `MaskedInput`).
+
 ### Changed: TextArea `ctrl+u` matches Python `delete_to_start_of_line`
 
 With the cursor at column 0, `ctrl+u` now deletes the selection if there is

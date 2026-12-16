@@ -4,7 +4,9 @@
 //!
 //! Ports of Python `tests/text_area/test_edit_via_bindings.py`
 //! (`test_delete_to_start_of_line`,
-//! `test_delete_to_start_of_line_deletes_newline`).
+//! `test_delete_to_start_of_line_deletes_newline`) plus the
+//! `"ctrl+z,super+z"` / `"ctrl+y,super+y"` undo/redo chords from Python
+//! `TextArea.BINDINGS`.
 
 use textual::document::{Cursor, Selection};
 use textual::prelude::*;
@@ -71,6 +73,36 @@ fn run_with(
         .unwrap();
 }
 
+#[test]
+fn super_z_undoes_and_super_y_redoes() {
+    run("", |pilot| {
+        pilot.press(&["a", "b", "c"])?;
+        assert_eq!(text_of(pilot), "abc");
+
+        pilot.press(&["super+z"])?;
+        assert_eq!(text_of(pilot), "", "super+z must undo (Python ctrl+z,super+z)");
+
+        pilot.press(&["super+y"])?;
+        assert_eq!(text_of(pilot), "abc", "super+y must redo (Python ctrl+y,super+y)");
+        Ok(())
+    });
+}
+
+#[test]
+fn ctrl_z_ctrl_y_and_ctrl_shift_z_still_work() {
+    run("", |pilot| {
+        pilot.press(&["a", "b"])?;
+        pilot.press(&["ctrl+z"])?;
+        assert_eq!(text_of(pilot), "");
+        pilot.press(&["ctrl+y"])?;
+        assert_eq!(text_of(pilot), "ab");
+        pilot.press(&["ctrl+z"])?;
+        pilot.press(&["ctrl+shift+z"])?;
+        assert_eq!(text_of(pilot), "ab");
+        Ok(())
+    });
+}
+
 /// Port of Python `test_delete_to_start_of_line` (ctrl+u with cursors and
 /// selections on a single line).
 #[test]
@@ -103,7 +135,7 @@ fn ctrl_u_delete_to_start_of_line_matches_python_table() {
 /// hotkeys: at column 0 the newline joining the previous line is removed.
 #[test]
 fn delete_to_start_of_line_at_column_zero_deletes_newline() {
-    for hotkey in ["ctrl+u"] {
+    for hotkey in ["ctrl+u", "super+backspace"] {
         run("", |pilot| {
             // Python fixture: `text_area.insert("Hello\nWorld")`, leaving
             // the cursor at the end of the text.
@@ -187,7 +219,7 @@ fn ctrl_u_is_grapheme_safe() {
 fn ctrl_u_in_read_only_mode_does_nothing() {
     run_with("ab\ncd", true, |pilot| {
         with_text_area(pilot, |ta| ta.set_selection(cursor_sel(1, 0)));
-        pilot.press(&["ctrl+u"])?;
+        pilot.press(&["ctrl+u", "super+backspace"])?;
         assert_eq!(text_of(pilot), "ab\ncd");
         Ok(())
     });
