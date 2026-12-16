@@ -320,7 +320,7 @@ A widget is considered **first-class** when it meets *all* of the following:
 | ListView | Done | Done | Mouse selection/hover + wheel scroll + ensure-visible keyboard navigation + selection messages/tests |
 | Tabs | Done | Done | Header mouse+keyboard activation, focus/child lifecycle polish, CSS component styling, and activation messages/tests |
 | Tree | Done | Done | Mouse/keyboard parity, CSS-driven row states, selection/toggle messages, and behavior tests |
-| Markdown | Done | Done | Width-aware intrinsic sizing + default CSS baseline + behavior coverage |
+| Markdown | Done | Done | Width-aware intrinsic sizing + default CSS baseline + behavior coverage + incremental `append` / `MarkdownStream` (splices only changed tail blocks). Gap: standalone `Markdown` does not post `TableOfContentsUpdated` on `set_markup`/`append` when headings change (Python does; only `MarkdownViewer` posts it today) |
 | Pretty | Done | Done | Multiline fallback, component styling hooks, and intrinsic sizing |
 | Modal / overlay | Done | Done | Focus-trap event routing, `Esc` dismiss semantics, and message-driven visibility control |
 | Spacer | Done | Done | Intentional minimal widget with intrinsic width hints and default style semantics |

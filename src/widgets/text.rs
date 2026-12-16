@@ -440,6 +440,22 @@ impl crate::widgets::Render for Label {
         segments
     }
 }
+/// A Markdown document widget (Python `textual.widgets.Markdown`).
+///
+/// Each top-level block (heading, paragraph, list, table, fence, quote, rule)
+/// is a child widget. Replace the whole document with
+/// [`set_markup`](Self::set_markup) (Python `update`), or grow it with
+/// [`append`](Self::append), which re-parses only the last block plus the new
+/// text and replaces only the changed trailing block widgets (see the
+/// `markdown_blocks` module docs for the incremental strategy). To stream text
+/// produced by a worker (for example LLM output), use
+/// [`Markdown::get_stream`] / [`MarkdownStream`](crate::widgets::MarkdownStream),
+/// which batches fragments written between deliveries.
+///
+/// Child widget changes land on the arena tree through one deferred
+/// `SpliceChildren` command, applied by the post-dispatch flush of the
+/// handler (or `Handle::update`, or stream delivery) that changed the
+/// document.
 #[widget(Focus, Interactive, Layout, Selectable)]
 pub struct Markdown {
     markup: String,
@@ -447,10 +463,12 @@ pub struct Markdown {
     /// When set, `on_layout()` syncs `self.markup` from this shared state before computing height.
     shared_markup: Option<Arc<RwLock<String>>>,
     layout_width: usize,
-    intrinsic_height: usize,
     can_focus: bool,
-    composed_children: Vec<Box<dyn Widget>>,
-    pending_recompose: bool,
+    /// Incremental block list: source map, measurements, staged child widgets.
+    blocks: super::markdown_blocks::MarkdownBlocks,
+    /// A self-targeted flush command is queued (coalesces repeated appends
+    /// within one dispatch into a single splice).
+    flush_requested: bool,
     seed: NodeSeed,
 }
 
@@ -458,7 +476,7 @@ impl std::fmt::Debug for Markdown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Markdown")
             .field("markup_len", &self.markup.len())
-            .field("pending_recompose", &self.pending_recompose)
+            .field("pending_children", &self.blocks.has_pending_children())
             .finish()
     }
 }
@@ -469,13 +487,12 @@ impl Clone for Markdown {
             markup: self.markup.clone(),
             shared_markup: self.shared_markup.clone(),
             layout_width: self.layout_width,
-            intrinsic_height: self.intrinsic_height,
             can_focus: self.can_focus,
-            composed_children: build_markdown_children(&self.markup),
-            pending_recompose: self.pending_recompose,
+            blocks: Default::default(),
+            flush_requested: false,
             seed: self.seed.clone(),
         };
-        cloned.recompute_intrinsic_height();
+        cloned.rebuild_blocks();
         cloned
     }
 }
@@ -2358,64 +2375,99 @@ impl crate::widgets::Render for MarkdownTableBlock {
     }
 }
 
-/// Build the per-block child widgets for a Markdown document.
-///
-/// Blockquotes are handled here (Python renders them with a `▌` border bar via a
-/// dedicated `MarkdownBlockQuote` widget). To keep all other block types using
-/// the shared `parse_markdown_blocks` path unchanged, we walk the top-level event
-/// stream: blockquote spans are turned into [`MarkdownBlockQuoteBlock`], and every
-/// other top-level span is delegated to `parse_markdown_blocks` on its source
-/// slice so document order is preserved.
-fn build_markdown_children(markup: &str) -> Vec<Box<dyn Widget>> {
+/// One top-level block of a Markdown document: its byte range in the source
+/// and whether it is a blockquote (which has a dedicated widget builder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TopLevelBlock {
+    pub(super) range: std::ops::Range<usize>,
+    pub(super) blockquote: bool,
+}
+
+fn markdown_parser_options() -> MdOptions {
     let mut options = MdOptions::empty();
     options.insert(MdOptions::ENABLE_TABLES);
     options.insert(MdOptions::ENABLE_STRIKETHROUGH);
     options.insert(MdOptions::ENABLE_TASKLISTS);
     options.insert(MdOptions::ENABLE_HEADING_ATTRIBUTES);
+    options
+}
 
-    let mut top_level = MdParser::new_ext(markup, options)
+/// Split a Markdown document into its top-level blocks (the analogue of
+/// markdown-it's level-0 tokens, whose `map` Python's `Markdown.append` uses
+/// to find where re-parsing must resume).
+pub(super) fn top_level_blocks(markup: &str) -> Vec<TopLevelBlock> {
+    let mut top_level = MdParser::new_ext(markup, markdown_parser_options())
         .into_offset_iter()
         .peekable();
-    let mut children: Vec<Box<dyn Widget>> = Vec::new();
-
+    let mut blocks = Vec::new();
     while let Some((event, range)) = top_level.next() {
         match &event {
             MdEvent::Start(MdTag::BlockQuote(_)) => {
-                // Re-parse the blockquote source span into a nested quote tree so
-                // we control the `▌` bar/indent rendering ourselves.
-                let mut inner_opts = MdOptions::empty();
-                inner_opts.insert(MdOptions::ENABLE_TABLES);
-                inner_opts.insert(MdOptions::ENABLE_STRIKETHROUGH);
-                inner_opts.insert(MdOptions::ENABLE_TASKLISTS);
-                inner_opts.insert(MdOptions::ENABLE_HEADING_ATTRIBUTES);
-                let slice = markup.get(range.clone()).unwrap_or("");
-                let mut inner = MdParser::new_ext(slice, inner_opts).peekable();
-                // Advance to the opening BlockQuote of the slice.
-                let mut quote_children = Vec::new();
-                while let Some(ev) = inner.next() {
-                    if let MdEvent::Start(MdTag::BlockQuote(_)) = ev {
-                        quote_children = parse_quote_children(&mut inner);
-                        break;
-                    }
-                }
-                if !quote_children.is_empty() {
-                    children.push(Box::new(MarkdownBlockQuoteBlock::new(quote_children)));
-                }
+                blocks.push(TopLevelBlock {
+                    range,
+                    blockquote: true,
+                });
                 // Skip the rest of this blockquote's events in the top-level stream.
                 skip_until_blockquote_end(&mut top_level);
             }
             MdEvent::Start(_) | MdEvent::Rule => {
-                let slice = markup.get(range.clone()).unwrap_or("");
-                for block in parse_markdown_blocks(slice) {
-                    push_block_widget(&mut children, block);
-                }
+                blocks.push(TopLevelBlock {
+                    range,
+                    blockquote: false,
+                });
                 // Consume the rest of this top-level block's events.
                 skip_balanced_block(&mut top_level, &event);
             }
             _ => {}
         }
     }
+    blocks
+}
+
+/// Build the child widgets for one top-level block from its source slice.
+///
+/// Blockquotes are re-parsed into a nested quote tree so we control the `▌`
+/// bar/indent rendering ourselves (Python renders them with a dedicated
+/// `MarkdownBlockQuote` widget); every other block goes through the shared
+/// `parse_markdown_blocks` path. Usually yields one widget; a block the widget
+/// set does not render (for example raw HTML) yields none.
+pub(super) fn build_block_widgets(slice: &str, blockquote: bool) -> Vec<Box<dyn Widget>> {
+    let mut children: Vec<Box<dyn Widget>> = Vec::new();
+    if blockquote {
+        let mut inner = MdParser::new_ext(slice, markdown_parser_options()).peekable();
+        // Advance to the opening BlockQuote of the slice.
+        let mut quote_children = Vec::new();
+        while let Some(ev) = inner.next() {
+            if let MdEvent::Start(MdTag::BlockQuote(_)) = ev {
+                quote_children = parse_quote_children(&mut inner);
+                break;
+            }
+        }
+        if !quote_children.is_empty() {
+            children.push(Box::new(MarkdownBlockQuoteBlock::new(quote_children)));
+        }
+    } else {
+        for block in parse_markdown_blocks(slice) {
+            push_block_widget(&mut children, block);
+        }
+    }
     children
+}
+
+/// Build the per-block child widgets for a whole Markdown document.
+///
+/// Walks the top-level blocks ([`top_level_blocks`]) and builds each one from
+/// its own source slice ([`build_block_widgets`]), so document order is
+/// preserved and the result matches what incremental `Markdown::append`
+/// builds block by block.
+#[cfg(test)]
+fn build_markdown_children(markup: &str) -> Vec<Box<dyn Widget>> {
+    top_level_blocks(markup)
+        .into_iter()
+        .flat_map(|block| {
+            build_block_widgets(markup.get(block.range).unwrap_or(""), block.blockquote)
+        })
+        .collect()
 }
 
 /// Skip events until the matching `End(BlockQuote)` for the blockquote whose
@@ -2508,94 +2560,94 @@ fn push_block_widget(children: &mut Vec<Box<dyn Widget>>, block: MarkdownBlock) 
     }
 }
 
+/// Measure one top-level block widget for `Markdown`'s intrinsic height.
+///
+/// The caller must have pushed the `Markdown`'s own selector/style context
+/// (`push_style_context`) so descendant CSS (`Markdown > MarkdownParagraph`)
+/// resolves as it will in the tree. Mirrors `extract_child_spec` box heights:
+/// an explicit cells height is border-box; auto/unset heights are PURE content
+/// from `layout_height()` plus the child's own vertical padding+border (the
+/// layout side owns chrome). Without the chrome the measure under-reports
+/// scroll height for padded blocks (e.g. MarkdownFence `padding: 1 2`).
+pub(super) fn measure_block_widget(
+    child: &mut dyn Widget,
+    layout_width: u16,
+) -> super::markdown_blocks::BlockMeasure {
+    let child_meta = crate::css::selector_meta_generic(child);
+    let child_style = crate::css::resolve_style(child, &child_meta);
+    let margin = child_style.effective_margin();
+    let padding = child_style.effective_padding();
+    let (border_top, border_bottom, border_left, border_right) =
+        border_spacing_from_style(&child_style);
+    let horizontal_inset = margin.left as usize
+        + margin.right as usize
+        + padding.left as usize
+        + padding.right as usize
+        + border_left
+        + border_right;
+    let child_content_width = (layout_width as usize)
+        .saturating_sub(horizontal_inset)
+        .max(1)
+        .min(u16::MAX as usize) as u16;
+    child.on_layout(child_content_width, 1);
+    let height = match child_style.height.as_ref() {
+        Some(crate::style::Scalar::Cells(cells)) => usize::from(*cells).max(1),
+        _ => child
+            .layout_height()
+            .unwrap_or(1)
+            .max(1)
+            .saturating_add(padding.top as usize)
+            .saturating_add(padding.bottom as usize)
+            .saturating_add(border_top)
+            .saturating_add(border_bottom),
+    };
+    super::markdown_blocks::BlockMeasure {
+        margin_top: margin.top as usize,
+        margin_bottom: margin.bottom as usize,
+        height,
+    }
+}
+
 impl Markdown {
     crate::seed_ident_methods!();
 
-    fn measure_intrinsic_height(&self, width: usize) -> usize {
-        let width = width.max(1);
-        let mut children = build_markdown_children(&self.markup);
-        if children.is_empty() {
-            return 1;
-        }
-
+    /// Run `f` against the block list with this widget's CSS context pushed,
+    /// so block measurement resolves descendant selectors correctly.
+    fn with_block_context<R>(
+        &mut self,
+        f: impl FnOnce(&mut super::markdown_blocks::MarkdownBlocks, &str, u16) -> R,
+    ) -> R {
         let parent_meta = crate::css::selector_meta_generic(self);
         let parent_style = crate::css::resolve_style(self, &parent_meta);
         crate::css::push_style_context(parent_meta, parent_style);
-
-        let layout_width = width.min(u16::MAX as usize) as u16;
-        let mut total = 0usize;
-        let mut prev_bottom = 0usize;
-        for (idx, child) in children.iter_mut().enumerate() {
-            let child_meta = crate::css::selector_meta_generic(child.as_ref());
-            let child_style = crate::css::resolve_style(child.as_ref(), &child_meta);
-            let margin = child_style.effective_margin();
-            let margin_top = margin.top as usize;
-            let margin_bottom = margin.bottom as usize;
-            let padding = child_style.effective_padding();
-            let (border_top, border_bottom, border_left, border_right) =
-                border_spacing_from_style(&child_style);
-            let horizontal_inset = margin.left as usize
-                + margin.right as usize
-                + padding.left as usize
-                + padding.right as usize
-                + border_left
-                + border_right;
-            let child_content_width = (layout_width as usize)
-                .saturating_sub(horizontal_inset)
-                .max(1)
-                .min(u16::MAX as usize) as u16;
-            child.on_layout(child_content_width, 1);
-            // Mirror `extract_child_spec` box heights: an explicit cells height
-            // is border-box; auto/unset heights are PURE content from
-            // `layout_height()` plus the child's own vertical padding+border
-            // (the layout side owns chrome). Without the chrome this measure
-            // under-reports scroll height for padded blocks (e.g. MarkdownFence
-            // `padding: 1 2`).
-            let child_height = match child_style.height.as_ref() {
-                Some(crate::style::Scalar::Cells(cells)) => usize::from(*cells).max(1),
-                _ => child
-                    .layout_height()
-                    .unwrap_or(1)
-                    .max(1)
-                    .saturating_add(padding.top as usize)
-                    .saturating_add(padding.bottom as usize)
-                    .saturating_add(border_top)
-                    .saturating_add(border_bottom),
-            };
-
-            if idx == 0 {
-                total = total.saturating_add(margin_top);
-            } else {
-                total = total.saturating_add(prev_bottom.max(margin_top));
-            }
-            total = total.saturating_add(child_height);
-            prev_bottom = margin_bottom;
-        }
-        total = total.saturating_add(prev_bottom);
-
+        let width = self.layout_width.clamp(1, u16::MAX as usize) as u16;
+        let result = f(&mut self.blocks, &self.markup, width);
         crate::css::pop_style_context();
-        total.max(1)
+        result
     }
 
-    fn recompute_intrinsic_height(&mut self) {
-        self.intrinsic_height = self.measure_intrinsic_height(self.layout_width.max(1));
+    /// Re-parse the whole document into blocks (staging a full child swap).
+    /// The blocks are measured by the next layout pass.
+    fn rebuild_blocks(&mut self) {
+        self.blocks.reset(&self.markup);
+    }
+
+    fn with_markup(markup: String, shared_markup: Option<Arc<RwLock<String>>>) -> Self {
+        let mut markdown = Self {
+            markup,
+            shared_markup,
+            layout_width: 1,
+            can_focus: false,
+            blocks: Default::default(),
+            flush_requested: false,
+            seed: NodeSeed::default(),
+        };
+        markdown.rebuild_blocks();
+        markdown
     }
 
     pub fn new(markup: impl Into<String>) -> Self {
-        let markup = markup.into();
-        let composed_children = build_markdown_children(&markup);
-        let mut markdown = Self {
-            markup,
-            shared_markup: None,
-            layout_width: 1,
-            intrinsic_height: 1,
-            can_focus: false,
-            composed_children,
-            pending_recompose: false,
-            seed: NodeSeed::default(),
-        };
-        markdown.recompute_intrinsic_height();
-        markdown
+        Self::with_markup(markup.into(), None)
     }
 
     /// Create a Markdown widget with shared content driven by a parent widget.
@@ -2604,19 +2656,7 @@ impl Markdown {
     /// and `on_layout()` syncs `self.markup` from it before the next height computation.
     pub fn with_shared_markup(shared: Arc<RwLock<String>>) -> Self {
         let initial = shared.read().map(|s| s.clone()).unwrap_or_default();
-        let composed_children = build_markdown_children(&initial);
-        let mut markdown = Self {
-            markup: initial,
-            shared_markup: Some(shared),
-            layout_width: 1,
-            intrinsic_height: 1,
-            can_focus: false,
-            composed_children,
-            pending_recompose: false,
-            seed: NodeSeed::default(),
-        };
-        markdown.recompute_intrinsic_height();
-        markdown
+        Self::with_markup(initial, Some(shared))
     }
 
     pub fn with_can_focus(mut self, can_focus: bool) -> Self {
@@ -2629,11 +2669,119 @@ impl Markdown {
         self
     }
 
+    /// Replace the whole document (Python `Markdown.update`).
+    ///
+    /// On a mounted widget the block widgets are replaced by the same
+    /// post-dispatch flush that applies other deferred widget commands (see
+    /// [`append`](Self::append)).
     pub fn set_markup(&mut self, markup: impl Into<String>) {
         self.markup = markup.into();
-        self.composed_children = build_markdown_children(&self.markup);
-        self.recompute_intrinsic_height();
-        self.pending_recompose = true;
+        self.rebuild_blocks();
+        self.request_flush();
+    }
+
+    /// The Markdown source of the document (Python `Markdown.source`).
+    pub fn source(&self) -> &str {
+        &self.markup
+    }
+
+    /// Append a fragment of Markdown to the document (Python
+    /// `Markdown.append`).
+    ///
+    /// Only the last two top-level blocks and the new text are re-parsed;
+    /// blocks the re-parse changed are replaced and new blocks are added
+    /// after them, and every earlier block widget is left mounted as is.
+    /// Appending the pieces of a document, in fragments of any size, renders
+    /// the same as [`set_markup`](Self::set_markup) of the whole text.
+    ///
+    /// On a mounted widget, the changed block widgets are spliced into the
+    /// tree by the post-dispatch flush of the handler, `Handle::update` or
+    /// `WidgetCtx` query update that called this (Python: once the returned
+    /// awaitable completes). Several appends in one dispatch produce a single
+    /// splice. To append from a worker thread, or faster than the UI
+    /// refreshes, use [`Markdown::get_stream`].
+    ///
+    /// On a widget driven by shared markup (`MarkdownViewer`), the fragment
+    /// is appended to the shared source too, so the next sync keeps it.
+    pub fn append(&mut self, markdown: &str) {
+        if markdown.is_empty() {
+            return;
+        }
+        self.markup.push_str(markdown);
+        if let Some(shared) = &self.shared_markup
+            && let Ok(mut current) = shared.write()
+        {
+            current.push_str(markdown);
+        }
+        self.blocks.append(&self.markup);
+        self.request_flush();
+    }
+
+    /// Get a [`MarkdownStream`](crate::widgets::MarkdownStream) that appends
+    /// to the mounted Markdown widget behind `markdown` (Python
+    /// `Markdown.get_stream`).
+    ///
+    /// The stream can be written to from a worker thread (it is `Send + Sync`
+    /// and cheap to clone); fragments written faster than they can be
+    /// rendered are combined into a single append.
+    ///
+    /// ```ignore
+    /// let stream = Markdown::get_stream(markdown_handle);
+    /// ctx.request_worker_task(Some("stream"), move |_token| {
+    ///     for chunk in fetch_chunks() {
+    ///         stream.write(&chunk).map_err(|e| e.to_string())?;
+    ///     }
+    ///     stream.stop();
+    ///     Ok(())
+    /// });
+    /// ```
+    pub fn get_stream(markdown: crate::handle::Handle<Markdown>) -> crate::widgets::MarkdownStream {
+        crate::widgets::MarkdownStream::new(markdown)
+    }
+
+    /// Splice any staged block widget changes into the arena tree (one
+    /// deferred `SpliceChildren` command, applied by the current flush).
+    pub(crate) fn flush_pending_children(&mut self, ctx: &mut crate::event::WidgetCtx) {
+        self.flush_requested = false;
+        self.blocks.flush(ctx);
+    }
+
+    /// Queue one self-targeted command that splices the staged block changes,
+    /// so they land in the post-dispatch flush of the current dispatch.
+    ///
+    /// Needs the dispatch context to name this node (a widget does not own its
+    /// `NodeId`): handlers, `UpdateWidget` applies and `Handle::update` all
+    /// provide it. Without one (before mount, or the shared-markup sync in
+    /// `on_layout`), the `Tick` handler flushes instead.
+    fn request_flush(&mut self) {
+        if self.flush_requested || !self.blocks.has_pending_children() {
+            return;
+        }
+        let Some(node) = crate::runtime::dispatch_ctx::dispatch_recipient() else {
+            return;
+        };
+        crate::runtime::commands::enqueue_widget_command(
+            crate::runtime::commands::WidgetCommand::UpdateWidget {
+                target: crate::runtime::commands::CommandTarget::Node {
+                    node,
+                    tree: crate::runtime::dispatch_ctx::dispatch_tree_id(),
+                },
+                apply: Box::new(|widget, ctx: &mut crate::event::WidgetCtx| {
+                    if let Some(markdown) =
+                        (widget as &mut dyn std::any::Any).downcast_mut::<Markdown>()
+                    {
+                        markdown.flush_pending_children(ctx);
+                    }
+                }),
+            },
+        );
+        self.flush_requested = true;
+    }
+
+    /// Test access to the incremental block model.
+    #[cfg(test)]
+    pub(super) fn blocks_mut(&mut self) -> &mut super::markdown_blocks::MarkdownBlocks {
+        &mut self.blocks
     }
 
     /// Extract all headings from the markdown as `(level, title)` pairs.
@@ -2656,33 +2804,37 @@ impl crate::widgets::Focus for Markdown {
 
 impl crate::widgets::Interactive for Markdown {
     fn on_layout(&mut self, width: u16, _height: u16) {
-        if let Some(shared) = self.shared_markup.clone() {
-            if let Ok(current) = shared.read()
-                && *current != self.markup
-            {
-                let new_content = current.clone();
-                drop(current);
-                self.set_markup(new_content);
-            }
+        if let Some(shared) = self.shared_markup.clone()
+            && let Ok(current) = shared.read()
+            && *current != self.markup
+        {
+            let new_content = current.clone();
+            drop(current);
+            // No dispatch context during layout: the `Tick` flush applies it.
+            self.markup = new_content;
+            self.rebuild_blocks();
         }
-        // `set_markup` already re-measured; only a width change needs another.
+        // Block heights are measured here, inside the layout pass, where CSS
+        // resolves against the app stylesheet: everything on a width change,
+        // otherwise only the blocks `set_markup` / `append` added since.
         if width > 1 && usize::from(width) != self.layout_width {
             self.layout_width = usize::from(width);
-            self.recompute_intrinsic_height();
+            self.with_block_context(|blocks, markup, width| blocks.remeasure(markup, width));
+        } else {
+            self.with_block_context(|blocks, markup, width| blocks.measure_pending(markup, width));
         }
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut crate::event::WidgetCtx) {
-        if matches!(event, Event::Tick(_)) && self.pending_recompose {
-            ctx.request_recompose();
-            self.pending_recompose = false;
+        if matches!(event, Event::Tick(_)) {
+            self.flush_pending_children(ctx);
         }
     }
 }
 
 impl crate::widgets::Layout for Markdown {
     fn layout_height(&self) -> Option<usize> {
-        Some(self.intrinsic_height)
+        Some(self.blocks.total_height())
     }
 
     fn content_width(&self) -> Option<usize> {
@@ -2702,7 +2854,8 @@ impl crate::widgets::Render for Markdown {
     }
 
     fn compose(&mut self) -> crate::compose::ComposeResult {
-        std::mem::take(&mut self.composed_children)
+        self.blocks
+            .take_for_compose(&self.markup)
             .into_iter()
             .map(crate::compose::ChildDecl::new)
             .collect()

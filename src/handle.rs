@@ -170,6 +170,12 @@ impl<W: Widget> Handle<W> {
     ) -> Result<R, QueryError> {
         let mut rctx = ReactiveCtx::new(self.node);
         let out = {
+            // Run the closure as if dispatched to this node (same scope as a
+            // deferred `UpdateWidget` apply), so widget code inside it sees its
+            // own `node_id()` and stamps commands it enqueues with this tree.
+            let state = tree.get(self.node).map(|n| n.state).unwrap_or_default();
+            let _recipient = crate::runtime::dispatch_ctx::set_dispatch_recipient(self.node, state);
+            let _tree = crate::runtime::dispatch_ctx::set_dispatch_tree(self.tree_id);
             let widget = resolve_node_mut::<W>(tree, self.node, self.tree_id)?;
             f(widget, &mut rctx)
         };
