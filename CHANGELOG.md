@@ -7,6 +7,13 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: HelpPanel falls back to ancestor help (Python 7.2.0)
+
+When the focused widget has no `help_markup()`, the HelpPanel now shows the
+help of its nearest ancestor that has one, walking up to and including the
+screen root (Python `HelpPanel.update_help` walks `ancestors_with_self`; the
+App is not part of the walk). The focused widget's own help still wins.
+
 ### Fixed: HelpPanel never showed the focused widget's help
 
 The runtime's focused-help update was sent from the help source widget, so it

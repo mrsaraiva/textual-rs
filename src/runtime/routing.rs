@@ -647,18 +647,37 @@ fn dispatch_message_bubble(
     }
 }
 
-/// Return the focused widget's help markup, if any.
+/// Return the help markup for the focused widget, with the node that
+/// provided it.
+///
+/// Python `HelpPanel.update_help` (7.2.0+) walks
+/// `focused_widget.ancestors_with_self` and takes the HELP of the first
+/// `Widget` whose HELP is truthy, so a focused widget without HELP inherits
+/// the nearest ancestor's. The screen is a `Widget` and takes part; the App is
+/// not a `Widget` and does not. In the arena tree the root is the screen (or
+/// the AppRoot acting as one), so the walk covers the focused node up to and
+/// including the root. A non-empty `help_markup()` stops the walk (Python
+/// truthiness), even if it is whitespace only; such a blank HELP then yields
+/// no help (Python keeps an empty help section visible in that corner case;
+/// Rust hides it, as it always has for blank markup).
+///
+/// The returned `NodeId` is the provider (possibly an ancestor), so callers
+/// that diff on `(source, markup)` re-dispatch only when the effective help
+/// actually changes.
 pub(crate) fn focused_help_metadata_tree(tree: &WidgetTree) -> Option<(NodeId, String)> {
     let root = tree.root()?;
-    for node_id in tree.walk_depth_first(root) {
+    let focused = tree
+        .walk_depth_first(root)
+        .into_iter()
+        .find(|&id| tree.get(id).is_some_and(|node| node.state.focused))?;
+    let mut cursor = Some(focused);
+    while let Some(node_id) = cursor {
         let node = tree.get(node_id)?;
-        if node.state.focused {
-            let help = node.widget.help_markup().map(str::trim).unwrap_or_default();
-            if !help.is_empty() {
-                return Some((node_id, help.to_string()));
-            }
-            return None;
+        if let Some(help) = node.widget.help_markup().filter(|help| !help.is_empty()) {
+            let help = help.trim();
+            return (!help.is_empty()).then(|| (node_id, help.to_string()));
         }
+        cursor = tree.parent(node_id);
     }
     None
 }
@@ -1665,6 +1684,74 @@ mod message_tests {
         );
 
         assert!(focused_help_metadata_tree(&tree).is_none());
+    }
+
+    /// Python 7.2.0 (PR #6320): a focused widget without HELP inherits the
+    /// HELP of its nearest ancestor that has one; the provider is reported.
+    #[test]
+    fn focused_help_metadata_falls_back_to_nearest_ancestor_help() {
+        let mut tree = WidgetTree::new();
+        let root_id = tree.set_root(Box::new(
+            HintNode::new(false, Vec::new()).with_help("## Screen help"),
+        ));
+        let outer = tree.mount(
+            root_id,
+            Box::new(HintNode::new(false, Vec::new()).with_help("## Outer help")),
+        );
+        let middle = tree.mount(outer, Box::new(HintNode::new(false, Vec::new())));
+        let leaf = tree.mount(middle, Box::new(HintNode::new(false, Vec::new())));
+        tree.set_focus_state(leaf, true);
+
+        assert_eq!(
+            focused_help_metadata_tree(&tree),
+            Some((outer, "## Outer help".to_string())),
+            "the nearest ancestor with HELP wins, skipping ancestors without it"
+        );
+    }
+
+    /// The screen (the tree root) is a `Widget` in Python, so its HELP is the
+    /// last resort on the focus chain.
+    #[test]
+    fn focused_help_metadata_uses_root_help_as_last_resort() {
+        let mut tree = WidgetTree::new();
+        let root_id = tree.set_root(Box::new(
+            HintNode::new(false, Vec::new()).with_help("## Screen help"),
+        ));
+        let child = tree.mount(root_id, Box::new(HintNode::new(false, Vec::new())));
+        tree.set_focus_state(child, true);
+
+        assert_eq!(
+            focused_help_metadata_tree(&tree),
+            Some((root_id, "## Screen help".to_string()))
+        );
+    }
+
+    /// Python stops at the first truthy HELP. A whitespace-only HELP is
+    /// truthy, so it shadows ancestors; Rust then reports no help.
+    #[test]
+    fn focused_help_metadata_blank_help_shadows_ancestors() {
+        let mut tree = WidgetTree::new();
+        let root_id = tree.set_root(Box::new(
+            HintNode::new(false, Vec::new()).with_help("## Screen help"),
+        ));
+        let child = tree.mount(
+            root_id,
+            Box::new(HintNode::new(false, Vec::new()).with_help("   ")),
+        );
+        tree.set_focus_state(child, true);
+        assert_eq!(focused_help_metadata_tree(&tree), None);
+
+        // An empty HELP is falsy in Python and does not stop the walk.
+        let mut tree = WidgetTree::new();
+        let root_id = tree.set_root(Box::new(
+            HintNode::new(false, Vec::new()).with_help("## Screen help"),
+        ));
+        let child = tree.mount(root_id, Box::new(HintNode::new(false, Vec::new()).with_help("")));
+        tree.set_focus_state(child, true);
+        assert_eq!(
+            focused_help_metadata_tree(&tree),
+            Some((root_id, "## Screen help".to_string()))
+        );
     }
 
     #[test]
