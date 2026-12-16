@@ -452,9 +452,10 @@ impl crate::widgets::Render for Label {
 /// [`Markdown::get_stream`] / [`MarkdownStream`](crate::widgets::MarkdownStream),
 /// which batches fragments written between deliveries.
 ///
-/// Child widget changes land on the arena tree through a deferred
-/// `SpliceChildren` command, issued on the next frame tick (or immediately by
-/// a stream delivery).
+/// Child widget changes land on the arena tree through one deferred
+/// `SpliceChildren` command, applied by the post-dispatch flush of the
+/// handler (or `Handle::update`, or stream delivery) that changed the
+/// document.
 #[widget(Focus, Interactive, Layout, Selectable)]
 pub struct Markdown {
     markup: String,
@@ -465,6 +466,9 @@ pub struct Markdown {
     can_focus: bool,
     /// Incremental block list: source map, measurements, staged child widgets.
     blocks: super::markdown_blocks::MarkdownBlocks,
+    /// A self-targeted flush command is queued (coalesces repeated appends
+    /// within one dispatch into a single splice).
+    flush_requested: bool,
     seed: NodeSeed,
 }
 
@@ -485,6 +489,7 @@ impl Clone for Markdown {
             layout_width: self.layout_width,
             can_focus: self.can_focus,
             blocks: Default::default(),
+            flush_requested: false,
             seed: self.seed.clone(),
         };
         cloned.rebuild_blocks();
@@ -2622,8 +2627,9 @@ impl Markdown {
     }
 
     /// Re-parse the whole document into blocks (staging a full child swap).
+    /// The blocks are measured by the next layout pass.
     fn rebuild_blocks(&mut self) {
-        self.with_block_context(|blocks, markup, width| blocks.reset(markup, width));
+        self.blocks.reset(&self.markup);
     }
 
     fn with_markup(markup: String, shared_markup: Option<Arc<RwLock<String>>>) -> Self {
@@ -2633,6 +2639,7 @@ impl Markdown {
             layout_width: 1,
             can_focus: false,
             blocks: Default::default(),
+            flush_requested: false,
             seed: NodeSeed::default(),
         };
         markdown.rebuild_blocks();
@@ -2664,10 +2671,13 @@ impl Markdown {
 
     /// Replace the whole document (Python `Markdown.update`).
     ///
-    /// The block widgets are replaced on the next frame tick.
+    /// On a mounted widget the block widgets are replaced by the same
+    /// post-dispatch flush that applies other deferred widget commands (see
+    /// [`append`](Self::append)).
     pub fn set_markup(&mut self, markup: impl Into<String>) {
         self.markup = markup.into();
         self.rebuild_blocks();
+        self.request_flush();
     }
 
     /// The Markdown source of the document (Python `Markdown.source`).
@@ -2678,15 +2688,18 @@ impl Markdown {
     /// Append a fragment of Markdown to the document (Python
     /// `Markdown.append`).
     ///
-    /// Only the last top-level block and the new text are re-parsed: if the
-    /// first re-parsed block starts on the same source line as the current
-    /// last block it replaces it (the block grew), and every other new block
-    /// is added after it. Appending the pieces of a document renders the same
-    /// as [`set_markup`](Self::set_markup) of the whole text.
+    /// Only the last two top-level blocks and the new text are re-parsed;
+    /// blocks the re-parse changed are replaced and new blocks are added
+    /// after them, and every earlier block widget is left mounted as is.
+    /// Appending the pieces of a document, in fragments of any size, renders
+    /// the same as [`set_markup`](Self::set_markup) of the whole text.
     ///
-    /// The block widgets are updated on the next frame tick (the same deferred
-    /// path `set_markup` uses). To append from a worker thread, or to append
-    /// faster than the UI refreshes, use [`Markdown::get_stream`].
+    /// On a mounted widget, the changed block widgets are spliced into the
+    /// tree by the post-dispatch flush of the handler, `Handle::update` or
+    /// `WidgetCtx` query update that called this (Python: once the returned
+    /// awaitable completes). Several appends in one dispatch produce a single
+    /// splice. To append from a worker thread, or faster than the UI
+    /// refreshes, use [`Markdown::get_stream`].
     ///
     /// On a widget driven by shared markup (`MarkdownViewer`), the fragment
     /// is appended to the shared source too, so the next sync keeps it.
@@ -2700,7 +2713,8 @@ impl Markdown {
         {
             current.push_str(markdown);
         }
-        self.with_block_context(|blocks, markup, width| blocks.append(markup, width));
+        self.blocks.append(&self.markup);
+        self.request_flush();
     }
 
     /// Get a [`MarkdownStream`](crate::widgets::MarkdownStream) that appends
@@ -2725,10 +2739,43 @@ impl Markdown {
         crate::widgets::MarkdownStream::new(markdown)
     }
 
-    /// Splice any staged block widget changes into the arena tree now (one
-    /// deferred `SpliceChildren` command) instead of waiting for the next tick.
+    /// Splice any staged block widget changes into the arena tree (one
+    /// deferred `SpliceChildren` command, applied by the current flush).
     pub(crate) fn flush_pending_children(&mut self, ctx: &mut crate::event::WidgetCtx) {
+        self.flush_requested = false;
         self.blocks.flush(ctx);
+    }
+
+    /// Queue one self-targeted command that splices the staged block changes,
+    /// so they land in the post-dispatch flush of the current dispatch.
+    ///
+    /// Needs the dispatch context to name this node (a widget does not own its
+    /// `NodeId`): handlers, `UpdateWidget` applies and `Handle::update` all
+    /// provide it. Without one (before mount, or the shared-markup sync in
+    /// `on_layout`), the `Tick` handler flushes instead.
+    fn request_flush(&mut self) {
+        if self.flush_requested || !self.blocks.has_pending_children() {
+            return;
+        }
+        let Some(node) = crate::runtime::dispatch_ctx::dispatch_recipient() else {
+            return;
+        };
+        crate::runtime::commands::enqueue_widget_command(
+            crate::runtime::commands::WidgetCommand::UpdateWidget {
+                target: crate::runtime::commands::CommandTarget::Node {
+                    node,
+                    tree: crate::runtime::dispatch_ctx::dispatch_tree_id(),
+                },
+                apply: Box::new(|widget, ctx: &mut crate::event::WidgetCtx| {
+                    if let Some(markdown) =
+                        (widget as &mut dyn std::any::Any).downcast_mut::<Markdown>()
+                    {
+                        markdown.flush_pending_children(ctx);
+                    }
+                }),
+            },
+        );
+        self.flush_requested = true;
     }
 
     /// Test access to the incremental block model.
@@ -2763,20 +2810,25 @@ impl crate::widgets::Interactive for Markdown {
             {
                 let new_content = current.clone();
                 drop(current);
-                self.set_markup(new_content);
+                // No dispatch context during layout: the `Tick` flush applies it.
+                self.markup = new_content;
+                self.rebuild_blocks();
             }
         }
-        // `set_markup` / `append` already measured; only a width change needs
-        // a re-measure.
+        // Block heights are measured here, inside the layout pass, where CSS
+        // resolves against the app stylesheet: everything on a width change,
+        // otherwise only the blocks `set_markup` / `append` added since.
         if width > 1 && usize::from(width) != self.layout_width {
             self.layout_width = usize::from(width);
             self.with_block_context(|blocks, markup, width| blocks.remeasure(markup, width));
+        } else {
+            self.with_block_context(|blocks, markup, width| blocks.measure_pending(markup, width));
         }
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut crate::event::WidgetCtx) {
         if matches!(event, Event::Tick(_)) {
-            self.blocks.flush(ctx);
+            self.flush_pending_children(ctx);
         }
     }
 }

@@ -112,7 +112,10 @@ pub(super) struct ParseWork {
 #[derive(Default)]
 pub(super) struct MarkdownBlocks {
     groups: Vec<BlockGroup>,
-    /// Per-widget measurements, flattened over `groups`.
+    /// Per-widget measurements, flattened over `groups`. Only taken inside
+    /// the layout pass (where CSS resolves against the app stylesheet), so it
+    /// may cover just a prefix of the widgets: the blocks an append or reset
+    /// added since are measured by the next `measure_pending`.
     measures: Vec<BlockMeasure>,
     /// `cumulative[i]`: stacked height of widgets `0..=i`, including the
     /// collapsed margins between them and the first top margin, excluding the
@@ -143,7 +146,7 @@ fn count_newlines(text: &str) -> usize {
 impl MarkdownBlocks {
     /// Rebuild the whole block list from `markup` (Python `Markdown.update`).
     /// Once composed, every arena child is replaced on the next flush.
-    pub(super) fn reset(&mut self, markup: &str, width: u16) {
+    pub(super) fn reset(&mut self, markup: &str) {
         self.groups.clear();
         self.measures.clear();
         self.cumulative.clear();
@@ -152,19 +155,19 @@ impl MarkdownBlocks {
         self.last_parsed_line = 0;
         self.resume_line = 0;
         self.resume_byte = 0;
-        self.parse_tail(markup, width);
+        self.parse_tail(markup);
     }
 
     /// Incorporate text appended to `markup` since the last parse (Python
     /// `Markdown.append`). `markup` is the full, already-extended document.
-    pub(super) fn append(&mut self, markup: &str, width: u16) {
-        self.parse_tail(markup, width);
+    pub(super) fn append(&mut self, markup: &str) {
+        self.parse_tail(markup);
     }
 
     /// Re-parse `markup` from `resume_byte` and replace every block at or
     /// after `resume_line` with the result, keeping (not rebuilding) a leading
     /// run of blocks the re-parse reproduced unchanged.
-    fn parse_tail(&mut self, markup: &str, width: u16) {
+    fn parse_tail(&mut self, markup: &str) {
         let base_byte = self.resume_byte.min(markup.len());
         let base_line = self.resume_line;
         let tail = &markup[base_byte..];
@@ -232,7 +235,6 @@ impl MarkdownBlocks {
             let widgets = build_block_widgets(slice, group.blockquote);
             self.work.widgets_built += widgets.len();
             group.widget_count = widgets.len();
-            self.measure_group(markup, &group, width);
             self.staged.extend(widgets);
             self.groups.push(group);
         }
@@ -278,8 +280,25 @@ impl MarkdownBlocks {
     pub(super) fn remeasure(&mut self, markup: &str, width: u16) {
         self.measures.clear();
         self.cumulative.clear();
+        self.measure_pending(markup, width);
+    }
+
+    /// Measure the blocks added since the last measurement (the trailing
+    /// groups whose widgets have no measure yet). Truncation always happens on
+    /// a group boundary, so the measured prefix ends on one too.
+    pub(super) fn measure_pending(&mut self, markup: &str, width: u16) {
+        let mut measured = 0usize;
+        let first_pending = self
+            .groups
+            .iter()
+            .position(|group| {
+                let done = measured >= self.measures.len();
+                measured += group.widget_count;
+                done
+            })
+            .unwrap_or(self.groups.len());
         let groups = std::mem::take(&mut self.groups);
-        for group in &groups {
+        for group in &groups[first_pending..] {
             self.measure_group(markup, group, width);
         }
         self.groups = groups;
@@ -299,7 +318,7 @@ impl MarkdownBlocks {
     /// already mounted the full set is rebuilt from the block sources.
     pub(super) fn take_for_compose(&mut self, markup: &str) -> Vec<Box<dyn Widget>> {
         if self.retain > 0 {
-            let mut rebuilt = Vec::with_capacity(self.measures.len());
+            let mut rebuilt = Vec::with_capacity(self.tree_len);
             for group in &self.groups {
                 let slice = markup.get(group.range.clone()).unwrap_or("");
                 let widgets = build_block_widgets(slice, group.blockquote);
@@ -322,7 +341,9 @@ impl MarkdownBlocks {
 
     /// Enqueue the pending child changes as one deferred splice on this
     /// widget's node (a no-op before the first compose, which mounts the
-    /// staged widgets itself).
+    /// staged widgets itself). The widget's own height changed with its
+    /// blocks, so its layout is invalidated too (Python: mounting and removing
+    /// children refreshes the parent's layout).
     pub(super) fn flush(&mut self, ctx: &mut WidgetCtx) {
         if !self.has_pending_children() {
             return;
@@ -332,6 +353,8 @@ impl MarkdownBlocks {
         ctx.splice_children(self.retain, self.tree_len, widgets);
         self.tree_len = self.retain + mounted;
         self.retain = self.tree_len;
+        ctx.request_layout_invalidation();
+        ctx.request_repaint();
     }
 
     #[cfg(test)]
@@ -352,7 +375,7 @@ impl MarkdownBlocks {
 
     #[cfg(test)]
     pub(super) fn widget_count(&self) -> usize {
-        self.measures.len()
+        self.groups.iter().map(|group| group.widget_count).sum()
     }
 
     /// `(retain, tree_len, staged)`: the splice the next flush would issue.
@@ -393,6 +416,8 @@ mod tests {
     /// widget's type and rendered text.
     fn snapshot(markdown: &mut Markdown) -> Snapshot {
         let markup = markdown.source().to_string();
+        // A layout pass measures any blocks added since the last one.
+        markdown.on_layout(WIDTH, 24);
         let total = markdown.layout_height();
         let blocks = markdown.blocks_mut();
         let starts = blocks.start_lines();
@@ -429,6 +454,8 @@ mod tests {
         markdown.on_layout(WIDTH, 24);
         for piece in pieces {
             markdown.append(piece);
+            // One layout pass per append, as when each lands in its own frame.
+            markdown.on_layout(WIDTH, 24);
         }
         markdown
     }
@@ -633,6 +660,7 @@ mod tests {
         let mut fresh = Markdown::new("");
         fresh.on_layout(20, 24);
         fresh.set_markup(MIXED);
+        fresh.on_layout(20, 24);
         assert_eq!(markdown.layout_height(), fresh.layout_height());
     }
 }
