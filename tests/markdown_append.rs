@@ -308,3 +308,55 @@ fn write_after_stop_is_rejected() {
     })
     .expect("headless run");
 }
+
+// ---------------------------------------------------------------------------
+// Markdown nested in auto-height containers (pty_parity `docs_collapsible`).
+// ---------------------------------------------------------------------------
+
+const JESSICA: &str = "
+# Lady Jessica
+
+Bene Gesserit and concubine of Leto, and mother of Paul and Alia.
+";
+
+/// Python `docs/examples/widgets/collapsible.py`, reduced: an expanded
+/// Collapsible (auto height, `Contents` auto height) around a Markdown,
+/// followed by a collapsed one.
+struct NestedApp;
+
+impl TextualApp for NestedApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new()
+            .with_child(
+                Collapsible::new("Jessica")
+                    .collapsed(false)
+                    .with_child(Markdown::new(JESSICA)),
+            )
+            .with_child(
+                Collapsible::new("Paul")
+                    .collapsed(true)
+                    .with_child(Markdown::new("# Paul Atreides\n")),
+            )
+    }
+}
+
+/// The auto-height ancestors of a Markdown are sized from its content height
+/// on the FIRST settled frame: the heading and paragraph are visible and the
+/// following Collapsible sits below them.
+#[test]
+fn markdown_in_auto_height_container_has_content_height_on_first_frame() {
+    let _serial = serial();
+    textual::run_test_sized(NestedApp, 80, 24, |pilot| {
+        pilot.pause()?;
+        let frame = pilot.app().frame_plain_text();
+        let lines: Vec<&str> = frame.lines().collect();
+        let row = |needle: &str| lines.iter().position(|line| line.contains(needle));
+        let heading = row("Lady Jessica").unwrap_or_else(|| panic!("heading missing:\n{frame}"));
+        let paragraph =
+            row("Bene Gesserit").unwrap_or_else(|| panic!("paragraph missing:\n{frame}"));
+        let paul = row("▶ Paul").unwrap_or_else(|| panic!("Paul title missing:\n{frame}"));
+        assert!(heading < paragraph && paragraph < paul, "{frame}");
+        Ok(())
+    })
+    .expect("headless run");
+}

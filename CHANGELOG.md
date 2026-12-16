@@ -37,6 +37,12 @@ Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and
   it sees its own `node_id()`.
 - **`HelpPanel`** measures its help markdown at the panel width before
   splitting its height.
+- **Layout fix:** before measuring an auto-height vertical container from its
+  children, the vertical layout now lays out (`on_layout`) the container's
+  displayed descendants at the content widths they will receive. Previously
+  descendants deeper than one level (e.g. `Collapsible > Contents >
+  Markdown`) reported heights from a stale width, and the container kept the
+  wrong size until some unrelated relayout.
 
 ### Added: `update_classes` for atomic class batches (Python 8.2.4)
 

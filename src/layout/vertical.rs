@@ -222,6 +222,14 @@ pub fn layout_vertical(
                 .height
                 .saturating_sub(style.effective_margin().top + style.effective_margin().bottom)
                 .saturating_sub(own_v_chrome);
+            // Give the descendants the widths they will be laid out at, so
+            // width-dependent heights below this container are current.
+            super::common::seed_auto_container_subtree_widths(
+                tree,
+                child,
+                seed_content_w.max(1),
+                seed_content_h,
+            );
             intrinsic_height = measure_intrinsic_content_height(tree, child, viewport, avail_content_h);
         }
         let mut spec = extract_child_spec(

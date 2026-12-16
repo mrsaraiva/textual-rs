@@ -182,6 +182,67 @@ pub(crate) fn seed_wrapper_subtree_widths(
     }
 }
 
+/// Seed width-dependent intrinsic measurement below an auto-height container
+/// whose height is measured bottom-up from its arena children
+/// ([`measure_intrinsic_content_height`]).
+///
+/// The layout seeds a direct child with `on_layout(content_width)` before
+/// reading its `layout_height()`, but the bottom-up measurement reads the
+/// heights of deeper descendants (`Collapsible > Contents > Markdown`) before
+/// the layout has reached them, so a width-dependent descendant (wrapping
+/// text, a `Markdown` that measures its blocks in `on_layout`) would report a
+/// stale or unmeasured height and the auto container would be sized wrong
+/// until some unrelated relayout. Python's `get_content_height` arranges the
+/// children at the container's real width; this gives every displayed child of
+/// a vertical-flow container the content width it will actually receive
+/// (container content width minus the child's own margin, border and padding),
+/// recursing into children whose height is itself measured from their
+/// children. Horizontal/grid containers are left alone: their children's
+/// widths are only known once the row is resolved.
+pub(crate) fn seed_auto_container_subtree_widths(
+    tree: &mut WidgetTree,
+    container: NodeId,
+    content_width: u16,
+    content_height: u16,
+) {
+    let style = get_node_style(tree, container);
+    if !matches!(
+        style.layout.unwrap_or(crate::style::Layout::Vertical),
+        crate::style::Layout::Vertical
+    ) {
+        return;
+    }
+    let children: Vec<NodeId> = tree.children(container).to_vec();
+    for child in children {
+        if !tree.get(child).is_some_and(|n| n.display) {
+            continue;
+        }
+        let child_style = get_node_style(tree, child);
+        if child_style.display == Some(crate::style::Display::None) {
+            continue;
+        }
+        let margin = child_style.effective_margin();
+        let (_, _, bl, br) = border_spacing(&child_style);
+        let padding = child_style.effective_padding();
+        let child_outer_w = content_width
+            .saturating_sub(margin.left + margin.right)
+            .max(1);
+        let child_content_w = child_outer_w
+            .saturating_sub(bl + br + padding.left + padding.right)
+            .max(1);
+        let measured_from_children = match tree.get_mut(child) {
+            Some(node) => {
+                node.widget.on_layout(child_content_w, content_height);
+                node.widget.layout_height().is_none()
+            }
+            None => continue,
+        };
+        if measured_from_children {
+            seed_auto_container_subtree_widths(tree, child, child_content_w, content_height);
+        }
+    }
+}
+
 pub(crate) fn get_node_style(tree: &WidgetTree, node: NodeId) -> Style {
     if tree.get(node).is_none() {
         return Style::default();
