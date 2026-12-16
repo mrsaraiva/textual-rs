@@ -1054,6 +1054,14 @@ fn animation01_opacity_progression_over_time() {
                 .map(|(_, c)| c)
                 .unwrap_or(Col::Default)
         };
+        // Start sampling at the first painted frame rather than at a fixed delay
+        // after spawn: under full-suite load an app can take longer than the
+        // whole sampling window just to start, which made this case flaky. The
+        // fade starts on mount, so the first painted frame is still early in it.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while sample(&app.capture()) == Col::Default && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let mut series = Vec::new();
         for _ in 0..8 {
             series.push(sample(&app.capture()));
