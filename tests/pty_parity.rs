@@ -18,10 +18,14 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+#[path = "support/example_bins.rs"]
+mod example_bins;
 
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
@@ -1801,68 +1805,33 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn ensure_examples_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let status = std::process::Command::new(&cargo)
-            .args(["build", "--examples"])
-            .current_dir(repo_root())
-            .status()
-            .expect("failed to spawn cargo build --examples");
-        assert!(status.success(), "cargo build --examples failed");
-
-        // The docs examples live in a separate workspace (docs/examples/) with
-        // its own target dir; build them too so `docs_*` parity cases can run.
-        let docs_status = std::process::Command::new(&cargo)
-            .args(["build", "--workspace", "--examples", "--keep-going"])
-            .current_dir(repo_root().join("docs/examples"))
-            .status()
-            .expect("failed to spawn docs/examples build");
-        assert!(docs_status.success(), "docs/examples build failed");
-    });
+/// Example binaries for both workspaces, built once per test process. Paths
+/// come from cargo's own artifact messages (see `support/example_bins.rs`).
+struct ExampleBins {
+    main: HashMap<String, PathBuf>,
+    docs: HashMap<String, PathBuf>,
 }
 
-/// Resolve the profile dir name (debug/release) from the running test binary.
-fn profile_dir_name() -> String {
-    let exe = std::env::current_exe().expect("current_exe");
-    // .../target/<profile>/deps/<test-bin>
-    exe.parent()
-        .and_then(|p| {
-            if p.ends_with("deps") {
-                p.parent()
-            } else {
-                Some(p)
-            }
-        })
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "debug".to_string())
+fn example_bins() -> &'static ExampleBins {
+    static BINS: OnceLock<ExampleBins> = OnceLock::new();
+    BINS.get_or_init(|| ExampleBins {
+        main: example_bins::build_examples(&repo_root(), &["--examples"]),
+        // The docs examples live in a separate workspace (docs/examples/) with
+        // its own target dir; build them too so `docs_*` parity cases can run.
+        docs: example_bins::build_examples(
+            &repo_root().join("docs/examples"),
+            &["--workspace", "--examples", "--keep-going"],
+        ),
+    })
 }
 
 fn example_binary(case: &Case) -> PathBuf {
-    let bin = if case.name.starts_with("docs_") {
-        // Docs examples build into the separate docs/examples workspace target.
-        repo_root()
-            .join("docs/examples/target")
-            .join(profile_dir_name())
-            .join("examples")
-            .join(case.example)
+    let bins = example_bins();
+    if case.name.starts_with("docs_") {
+        example_bins::example_path(&bins.docs, case.example)
     } else {
-        // Main-crate examples share the test binary's profile dir.
-        let mut dir = std::env::current_exe().expect("current_exe");
-        dir.pop(); // strip test binary name
-        if dir.ends_with("deps") {
-            dir.pop();
-        }
-        dir.join("examples").join(case.example)
-    };
-    assert!(
-        bin.exists(),
-        "example binary missing after build: {}",
-        bin.display()
-    );
-    bin
+        example_bins::example_path(&bins.main, case.example)
+    }
 }
 
 /// Extract the visible screen as plain text: ROWS lines, wide-char
@@ -1917,7 +1886,6 @@ fn wait_for_stable(parser: &Arc<Mutex<vt100::Parser>>, label: &str) -> String {
 }
 
 fn run_case(case: &Case) -> String {
-    ensure_examples_built();
     let bin = example_binary(case);
 
     let pty = native_pty_system()

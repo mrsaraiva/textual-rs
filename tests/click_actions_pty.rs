@@ -14,10 +14,14 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Once};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+#[path = "support/example_bins.rs"]
+mod example_bins;
 
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
@@ -29,40 +33,21 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn ensure_docs_examples_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let status = std::process::Command::new(&cargo)
-            .args(["build", "--workspace", "--examples", "--keep-going"])
-            .current_dir(repo_root().join("docs/examples"))
-            .status()
-            .expect("failed to spawn docs/examples build");
-        assert!(status.success(), "docs/examples build failed");
-    });
-}
-
-fn profile_dir_name() -> String {
-    let exe = std::env::current_exe().expect("current_exe");
-    exe.parent()
-        .and_then(|p| if p.ends_with("deps") { p.parent() } else { Some(p) })
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "debug".to_string())
+/// Docs example binaries, built once per test process. Paths come from cargo's
+/// own artifact messages (see `support/example_bins.rs`), so they are right for
+/// any target/build-dir layout.
+fn docs_example_bins() -> &'static HashMap<String, PathBuf> {
+    static BINS: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+    BINS.get_or_init(|| {
+        example_bins::build_examples(
+            &repo_root().join("docs/examples"),
+            &["--workspace", "--examples", "--keep-going"],
+        )
+    })
 }
 
 fn docs_example_binary(name: &str) -> PathBuf {
-    let bin = repo_root()
-        .join("docs/examples/target")
-        .join(profile_dir_name())
-        .join("examples")
-        .join(name);
-    assert!(
-        bin.exists(),
-        "example binary missing after build: {}",
-        bin.display()
-    );
-    bin
+    example_bins::example_path(docs_example_bins(), name)
 }
 
 fn screen_text(parser: &vt100::Parser) -> String {
@@ -153,7 +138,6 @@ fn sgr_click(col: u16, row: u16) -> String {
 
 #[test]
 fn click_at_click_span_fires_action_and_changes_background() {
-    ensure_docs_examples_built();
     let bin = docs_example_binary("actions03");
 
     let pty = native_pty_system()

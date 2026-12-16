@@ -41,13 +41,16 @@
 //! relevant signal). A case that cannot tell the two apps apart on the flagged
 //! axis is a harness bug, not a pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+#[path = "support/example_bins.rs"]
+mod example_bins;
 
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
@@ -335,50 +338,21 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn ensure_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        // Docs examples live in their own workspace with their own target dir.
-        let status = std::process::Command::new(&cargo)
-            .args(["build", "--workspace", "--examples", "--keep-going"])
-            .current_dir(repo_root().join("docs/examples"))
-            .status()
-            .expect("spawn docs/examples build");
-        assert!(status.success(), "docs/examples build failed");
-    });
-}
-
-fn docs_profile_dir() -> String {
-    // The interactive test binary itself is built into the MAIN crate target; the
-    // docs examples use the docs workspace target. Both share the same profile
-    // name (debug/release) derived from the running test binary.
-    let exe = std::env::current_exe().expect("current_exe");
-    exe.parent()
-        .and_then(|p| {
-            if p.ends_with("deps") {
-                p.parent()
-            } else {
-                Some(p)
-            }
-        })
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "debug".into())
+/// Docs example binaries, built once per test process. Paths come from cargo's
+/// own artifact messages (see `support/example_bins.rs`), so they are right for
+/// any target/build-dir layout.
+fn docs_example_bins() -> &'static HashMap<String, PathBuf> {
+    static BINS: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+    BINS.get_or_init(|| {
+        example_bins::build_examples(
+            &repo_root().join("docs/examples"),
+            &["--workspace", "--examples", "--keep-going"],
+        )
+    })
 }
 
 fn rust_example_bin(name: &str) -> PathBuf {
-    let bin = repo_root()
-        .join("docs/examples/target")
-        .join(docs_profile_dir())
-        .join("examples")
-        .join(name);
-    assert!(
-        bin.exists(),
-        "rust example binary missing: {}",
-        bin.display()
-    );
-    bin
+    example_bins::example_path(docs_example_bins(), name)
 }
 
 fn python_app_path(cat: &str, stem: &str) -> PathBuf {
@@ -391,7 +365,6 @@ fn python_app_path(cat: &str, stem: &str) -> PathBuf {
 }
 
 fn spawn(kind: &AppKind) -> RunningApp {
-    ensure_built();
     let pty = native_pty_system()
         .openpty(PtySize {
             rows: ROWS,
