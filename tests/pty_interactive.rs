@@ -762,9 +762,10 @@ fn assert_glyph_parity_inner(
 // ===========================================================================
 
 /// reactivity/dynamic_watch: click the counter button N times; Python increments
-/// by 10 each press (10/20/30) and fills a BLUE ProgressBar; Rust (per the
-/// maintainer's report) increments by 1 and the bar is white-start with a tiny
-/// black piece. We catch BOTH: the increment VALUE (text) and the bar COLOUR.
+/// by 10 each press (10/20/30) and fills a BLUE ProgressBar. Rust originally (per
+/// the maintainer's report) incremented by 1 with a white-start bar; that is
+/// fixed, so this now asserts parity on BOTH axes: the increment VALUE (text) and
+/// the bar COLOUR.
 #[test]
 fn dynamic_watch_increment_value_and_bar_colour() {
     // Click the "+10" / counter button three times. The button sits in the
@@ -845,13 +846,23 @@ fn dynamic_watch_increment_value_and_bar_colour() {
          py_bar_blue={py_bar_blue} rust_bar_blue={rust_bar_blue}"
     );
 
-    // The harness must tell the apps apart on at least one flagged axis.
-    let value_differs = py_value != rust_value;
-    let colour_differs = py_bar != rust_bar;
+    // The flagged discrepancy has since been fixed (ProgressBar sub-widget split
+    // gives the bar its `.bar--bar` blue fill; the counter steps by 10), so this
+    // is now a positive-parity check on both flagged axes. It used to assert that
+    // the apps DIFFER, which also "passed" whenever the Python app failed to
+    // render at all: that was a blind spot, not a signal.
+    // Python must show the reference behaviour (otherwise the run is invalid)...
     assert!(
-        value_differs || colour_differs,
-        "HARNESS BLIND: dynamic_watch looks identical on both value and colour axes.\n\
-         Python should reach 30 and fill a blue bar.\n{}\n\nBG palette (py):{:?}\nBG palette (rust):{:?}",
+        py_value == "30" && py_bar_blue,
+        "dynamic_watch: Python reference did not reach 30 with a blue bar \
+         (py_value={py_value:?}, py_bar={py_bar:?}); the Python app did not run correctly."
+    );
+    // ...and Rust must match it on value and bar colours.
+    assert!(
+        rust_value == py_value && rust_bar == py_bar,
+        "PARITY FAIL: dynamic_watch value/bar colour differ (rust_value={rust_value:?} \
+         py_value={py_value:?} rust_bar={rust_bar:?} py_bar={py_bar:?}).\n{}\n\n\
+         BG palette (py):{:?}\nBG palette (rust):{:?}",
         text_diff(pf, rf),
         pf.bg_palette(),
         rf.bg_palette(),
