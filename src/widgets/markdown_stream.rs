@@ -46,8 +46,9 @@ pub enum MarkdownStreamError {
     /// The stream was stopped (Python raises `RuntimeError("Can't write to
     /// the stream after it has stopped.")`).
     Stopped,
-    /// Written from a worker thread while no app event loop is running, so
-    /// nothing can deliver the fragment. The fragment stays buffered.
+    /// Written from a worker thread after the app's event loop stopped, so
+    /// nothing can deliver the fragment. The fragment stays buffered and a
+    /// later write retries the delivery.
     AppNotRunning,
 }
 

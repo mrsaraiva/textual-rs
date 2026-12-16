@@ -117,6 +117,10 @@ impl crate::widgets::Interactive for HelpPanel {
     fn on_layout(&mut self, width: u16, height: u16) {
         let width = usize::from(width).max(1);
         let height = usize::from(height).max(1);
+        // Measure the help markdown at this width before splitting on its
+        // height (`Markdown` measures its blocks in `on_layout`; the height
+        // argument does not affect the measurement).
+        crate::widgets::Widget::on_layout(&mut self.markdown, width as u16, height as u16);
         let (help_height, keys_height) = self.split_heights(width, height);
         crate::widgets::Widget::on_layout(&mut self.markdown, width as u16, help_height as u16);
         crate::widgets::Widget::on_layout(&mut self.key_panel, width as u16, keys_height as u16);
@@ -125,6 +129,7 @@ impl crate::widgets::Interactive for HelpPanel {
     fn on_resize(&mut self, width: u16, height: u16) {
         let width_usize = usize::from(width).max(1);
         let height_usize = usize::from(height).max(1);
+        crate::widgets::Widget::on_layout(&mut self.markdown, width, height);
         let (help_height, keys_height) = self.split_heights(width_usize, height_usize);
         crate::widgets::Widget::on_resize(&mut self.markdown, width, help_height as u16);
         crate::widgets::Widget::on_resize(&mut self.key_panel, width, keys_height as u16);
@@ -294,7 +299,10 @@ mod tests {
 
     #[test]
     fn help_panel_split_caps_help_to_half_height() {
-        let panel = HelpPanel::new().with_help("line1\nline2\nline3\nline4");
+        // Four paragraphs: taller than half the height once measured at the
+        // panel's width (which `on_layout` does before splitting).
+        let mut panel = HelpPanel::new().with_help("line1\n\nline2\n\nline3\n\nline4");
+        crate::widgets::Widget::on_layout(&mut panel, 40, 6);
         let (help_height, keys_height) = panel.split_heights(40, 6);
         assert_eq!(help_height, 3);
         assert_eq!(keys_height, 3);
