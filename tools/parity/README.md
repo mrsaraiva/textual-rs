@@ -45,12 +45,11 @@ golden.
 
 ## Regenerating goldens
 
-Requires `tmux`, the Python Textual checkout at `../textual`, and a venv with
-`textual` (+ `httpx` for the dictionary case):
+Requires `tmux`, the Python Textual checkout at `../textual`, and the pinned
+venv (see "Python environment" below):
 
 ```bash
-uv venv /tmp/textual-venv
-VIRTUAL_ENV=/tmp/textual-venv uv pip install -e ../textual httpx
+tools/parity/setup-python-venv.sh
 
 PYTHON=/tmp/textual-venv/bin/python tools/parity/gen-python-goldens.sh           # all cases
 PYTHON=/tmp/textual-venv/bin/python tools/parity/gen-python-goldens.sh markdown_initial  # one case
@@ -58,3 +57,30 @@ PYTHON=/tmp/textual-venv/bin/python tools/parity/gen-python-goldens.sh markdown_
 
 Only regenerate when the Python reference itself changes (new upstream version)
 or when adding cases — and review the golden diff like any other code change.
+
+## Python environment
+
+Every harness that runs Python Textual (`tests/pty_interactive.rs`,
+`tests/visual_parity*.rs`, `gen-python-goldens.sh`, `scoreboard-docs.sh`) uses
+the venv at `/tmp/textual-venv`. Python output depends on more than Textual
+itself, so the venv is pinned:
+
+```bash
+tools/parity/setup-python-venv.sh
+```
+
+- Pins live in `tools/parity/python-requirements.txt` (the dependency set that
+  was current for the textual-rs 1.1.0 baseline); Textual is installed
+  editable from the checkout. The script is idempotent (`uv pip sync`
+  removes anything not pinned) and prints what it installed.
+- Overrides: `TEXTUAL_VENV` (venv path), `TEXTUAL_CHECKOUT` (Python Textual
+  repo, default `<main checkout>/../textual`), `TEXTUAL_PYTHON` (default 3.13).
+- `/tmp` is tmpfs on the dev machine, so re-run the script after a reboot.
+  `pty_interactive` panics with a pointer to the script if the interpreter is
+  missing; `TEXTUAL_PARITY_PYTHON` points it at a different interpreter.
+- Do not "upgrade" pins casually. Examples of deps that change Python output:
+  Pygments 2.21 recolours `Name.Builtin` in the monokai style (breaks
+  `parity_rich_log_keypress`), and without `pytz` the `world_clock*` examples
+  crash on import, so their clocks never tick.
+- `pty_interactive` sets `COLORTERM=truecolor` for both child apps, so results
+  do not depend on the caller's shell.

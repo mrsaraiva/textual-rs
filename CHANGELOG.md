@@ -128,6 +128,20 @@ frame instead of being fixed at startup.
 - Default apps are unchanged. The default themes have `ansi = false` and
   `ansi_color` is `None`.
 
+### Changed: pinned Python environment for the parity harnesses
+
+- New `tools/parity/setup-python-venv.sh` (re)creates `/tmp/textual-venv`
+  idempotently from `tools/parity/python-requirements.txt`: the dependency set
+  current for the 1.1.0 baseline, plus `pytz`/`tzdata` for the world_clock
+  examples. Unpinned installs had drifted (Pygments 2.21 recolours monokai
+  builtins; `pytz` was missing, so Python world_clock crashed on import).
+- `tests/pty_interactive.rs` fails with one clear message pointing at the
+  script when the interpreter is missing (`TEXTUAL_PARITY_PYTHON` overrides
+  the path).
+- `tests/pty_interactive.rs` sets `COLORTERM=truecolor` for both child apps,
+  so results no longer depend on the caller's shell (without it, Rust fell
+  back to 256 colours and three colour-parity cases failed).
+
 ### Changed: declared MSRV corrected to Rust 1.88
 
 `rust-version` said 1.85, but the crate already needed 1.88 (let-chains in

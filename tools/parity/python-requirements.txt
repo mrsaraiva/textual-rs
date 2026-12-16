@@ -1,0 +1,38 @@
+# Pinned Python environment for the Python side of the parity harnesses
+# (tests/pty_interactive.rs, pty_parity goldens, visual_parity, scoreboard).
+#
+# Installed by tools/parity/setup-python-venv.sh together with an editable
+# install of the Python Textual checkout (textual itself is NOT listed here).
+#
+# Baseline: the versions uv resolved for `textual==8.2.8 httpx pytz tzdata` on
+# Python 3.13 with `--exclude-newer 2026-07-16`, i.e. the dependency set that
+# was current when the textual-rs 1.1.0 parity baseline was recorded.
+# Regenerate (only when deliberately moving the baseline) with:
+#
+#   printf 'textual==8.2.8\nhttpx\npytz\ntzdata\n' > /tmp/req.in
+#   uv pip compile --python 3.13 --exclude-newer <date> --no-header --no-annotate /tmp/req.in
+#
+# then drop the `textual==` line, re-apply any overrides noted below, and
+# review the diff like any other change.
+#
+# Why each non-textual-dependency package is here:
+#   httpx   docs/examples weather apps (workers)
+#   pytz    docs/examples/guide/reactivity/world_clock*.py import it
+#   tzdata  zoneinfo data that does not depend on the host
+anyio==4.14.2
+certifi==2026.6.17
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.18
+linkify-it-py==2.1.0
+markdown-it-py==4.2.0
+mdit-py-plugins==0.6.1
+mdurl==0.1.2
+platformdirs==4.10.0
+pygments==2.20.0
+pytz==2026.2
+rich==15.0.0
+typing-extensions==4.16.0
+tzdata==2026.3
+uc-micro-py==2.0.0

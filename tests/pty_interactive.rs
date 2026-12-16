@@ -55,12 +55,31 @@ mod example_bins;
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
 
-// Where the real Python Textual checkout + its venv interpreter live. The venv's
-// `python` is a symlink to the checkout's interpreter, which resolves textual
-// 8.x from `<checkout>/src`. We set PYTHONPATH explicitly so resolution does not
-// depend on the ambient shell environment (which can shadow it with ~/.local).
-const PY_BIN: &str = "/tmp/textual-venv/bin/python";
+// Where the real Python Textual checkout + its venv interpreter live. The venv is
+// created with pinned dependency versions by `tools/parity/setup-python-venv.sh`
+// (pins in `tools/parity/python-requirements.txt`); Python output depends on
+// them (e.g. Pygments' monokai palette, pytz for world_clock). We set PYTHONPATH
+// explicitly so textual resolves from `<checkout>/src` regardless of the ambient
+// shell environment (which can shadow it with ~/.local).
+// `TEXTUAL_PARITY_PYTHON` overrides the interpreter path.
+const DEFAULT_PY_BIN: &str = "/tmp/textual-venv/bin/python";
 const PY_CHECKOUT: &str = "/mnt/shares/Marcos/dev/mark/Proj/Libs/textual";
+
+/// The pinned venv interpreter. Panics with setup instructions if it is missing
+/// (the default lives on tmpfs and disappears on reboot).
+fn py_bin() -> PathBuf {
+    let bin = std::env::var_os("TEXTUAL_PARITY_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_PY_BIN));
+    assert!(
+        bin.exists(),
+        "Python parity interpreter not found at {}. Create the pinned venv with \
+         `tools/parity/setup-python-venv.sh` (see tools/parity/README.md), or point \
+         TEXTUAL_PARITY_PYTHON at an equivalent interpreter.",
+        bin.display()
+    );
+    bin
+}
 
 // ---------------------------------------------------------------------------
 // Cell grid model: glyph + fg + bg, captured from the vt100 emulator.
@@ -380,7 +399,7 @@ fn spawn(kind: &AppKind) -> RunningApp {
             (cmd, format!("rust:{name}"))
         }
         AppKind::Python(cat, stem) => {
-            let mut cmd = CommandBuilder::new(PY_BIN);
+            let mut cmd = CommandBuilder::new(py_bin());
             cmd.arg(python_app_path(cat, stem));
             // Make textual resolution independent of the ambient environment.
             cmd.env("PYTHONPATH", format!("{PY_CHECKOUT}/src"));
@@ -390,6 +409,9 @@ fn spawn(kind: &AppKind) -> RunningApp {
 
     cmd.cwd(repo_root());
     cmd.env("TERM", "xterm-256color");
+    // Both apps must see the same colour capability, independent of the caller's
+    // shell: without this Rust drops to 256 colours and colour checks diverge.
+    cmd.env("COLORTERM", "truecolor");
     cmd.env("LANG", "en_US.UTF-8");
     cmd.env("COLUMNS", COLS.to_string());
     cmd.env("LINES", ROWS.to_string());
@@ -740,9 +762,10 @@ fn assert_glyph_parity_inner(
 // ===========================================================================
 
 /// reactivity/dynamic_watch: click the counter button N times; Python increments
-/// by 10 each press (10/20/30) and fills a BLUE ProgressBar; Rust (per the
-/// maintainer's report) increments by 1 and the bar is white-start with a tiny
-/// black piece. We catch BOTH: the increment VALUE (text) and the bar COLOUR.
+/// by 10 each press (10/20/30) and fills a BLUE ProgressBar. Rust originally (per
+/// the maintainer's report) incremented by 1 with a white-start bar; that is
+/// fixed, so this now asserts parity on BOTH axes: the increment VALUE (text) and
+/// the bar COLOUR.
 #[test]
 fn dynamic_watch_increment_value_and_bar_colour() {
     // Click the "+10" / counter button three times. The button sits in the
@@ -823,13 +846,23 @@ fn dynamic_watch_increment_value_and_bar_colour() {
          py_bar_blue={py_bar_blue} rust_bar_blue={rust_bar_blue}"
     );
 
-    // The harness must tell the apps apart on at least one flagged axis.
-    let value_differs = py_value != rust_value;
-    let colour_differs = py_bar != rust_bar;
+    // The flagged discrepancy has since been fixed (ProgressBar sub-widget split
+    // gives the bar its `.bar--bar` blue fill; the counter steps by 10), so this
+    // is now a positive-parity check on both flagged axes. It used to assert that
+    // the apps DIFFER, which also "passed" whenever the Python app failed to
+    // render at all: that was a blind spot, not a signal.
+    // Python must show the reference behaviour (otherwise the run is invalid)...
     assert!(
-        value_differs || colour_differs,
-        "HARNESS BLIND: dynamic_watch looks identical on both value and colour axes.\n\
-         Python should reach 30 and fill a blue bar.\n{}\n\nBG palette (py):{:?}\nBG palette (rust):{:?}",
+        py_value == "30" && py_bar_blue,
+        "dynamic_watch: Python reference did not reach 30 with a blue bar \
+         (py_value={py_value:?}, py_bar={py_bar:?}); the Python app did not run correctly."
+    );
+    // ...and Rust must match it on value and bar colours.
+    assert!(
+        rust_value == py_value && rust_bar == py_bar,
+        "PARITY FAIL: dynamic_watch value/bar colour differ (rust_value={rust_value:?} \
+         py_value={py_value:?} rust_bar={rust_bar:?} py_bar={py_bar:?}).\n{}\n\n\
+         BG palette (py):{:?}\nBG palette (rust):{:?}",
         text_diff(pf, rf),
         pf.bg_palette(),
         rf.bg_palette(),
@@ -1021,6 +1054,14 @@ fn animation01_opacity_progression_over_time() {
                 .map(|(_, c)| c)
                 .unwrap_or(Col::Default)
         };
+        // Start sampling at the first painted frame rather than at a fixed delay
+        // after spawn: under full-suite load an app can take longer than the
+        // whole sampling window just to start, which made this case flaky. The
+        // fade starts on mount, so the first painted frame is still early in it.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while sample(&app.capture()) == Col::Default && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let mut series = Vec::new();
         for _ in 0..8 {
             series.push(sample(&app.capture()));
@@ -1819,24 +1860,31 @@ fn parity_checker04_board() {
 // --- guide/widgets: time/hover-dependent (structural parity) ----------------
 
 /// loading01: four DataTables each show a `loading` indicator until a worker
-/// (random 2-10s sleep) populates them. We sample DURING the loading window
-/// (~1.2s, before the 2s minimum sleep) and assert both apps render a loading
-/// indicator (structural — exact spinner frame is non-deterministic). Worker
-/// completion time is random so we do NOT compare the loaded end-state.
+/// (random 2-10s sleep) populates them. We poll DURING the loading window (at
+/// least 2s after mount) and assert both apps render a loading indicator
+/// (structural — exact spinner frame is non-deterministic). Worker completion
+/// time is random so we do NOT compare the loaded end-state.
 #[test]
 fn parity_loading01_indicator() {
     fn loading_shown(kind: &AppKind) -> bool {
         let app = spawn(kind);
-        // Do NOT settle() — the spinner animates so the screen never stabilises;
-        // sample at a fixed point inside the guaranteed loading window instead.
-        std::thread::sleep(Duration::from_millis(1200));
-        let g = app.capture();
+        // Do NOT settle() — the spinner animates so the screen never stabilises.
+        // Poll from spawn instead of sampling at a fixed delay: under full-suite
+        // load a cold start can exceed any fixed point, while polling every 50ms
+        // cannot miss the guaranteed >= 2s loading window after mount.
+        // The LoadingIndicator paints clusters of `●`/`·` dots.
+        let has_indicator = |g: &Grid| g.contains("●") || g.contains("·") || g.contains("⠿");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut g = app.capture();
+        while !has_indicator(&g) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            g = app.capture();
+        }
         let label = app.label.clone();
-        // The Textual LoadingIndicator paints clusters of `●`/`·` dots.
-        let shown = g.contains("●") || g.contains("·") || g.contains("⠿");
-        eprintln!("{label}: loading-indicator visible at t=1.2s = {shown}");
+        let shown = has_indicator(&g);
+        eprintln!("{label}: loading-indicator visible during loading window = {shown}");
         if !shown {
-            dump(&format!("{label} @1.2s"), &g);
+            dump(&format!("{label} after 15s"), &g);
         }
         app.shutdown();
         shown
@@ -1845,7 +1893,7 @@ fn parity_loading01_indicator() {
     let py = loading_shown(&AppKind::Python("guide/widgets", "loading01"));
     assert!(
         py,
-        "PRECONDITION: Python loading01 showed no loading indicator at t=1.2s."
+        "PRECONDITION: Python loading01 showed no loading indicator during its loading window."
     );
     assert!(
         rust == py,
@@ -2606,9 +2654,13 @@ fn parity_howto_render_compose() {
         // sleep flaked on cold starts (first isolated run misses the paint, warm
         // full-suite runs catch it); poll until the structural markers appear so
         // the check is robust to spawn timing without depending on run ordering.
+        // The deadline is generous because a cold Python start under full-suite
+        // load can exceed a couple of seconds; the loop exits as soon as both
+        // markers are present.
         let mut text = false;
         let mut bgs = 0;
-        for _ in 0..25 {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
             let g = app.capture();
             text = g.contains("Making a splash with Textual!");
