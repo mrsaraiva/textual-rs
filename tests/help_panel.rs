@@ -245,3 +245,134 @@ fn help_panel_border_color_composes_foreground_alpha_over_background() {
 
     assert_eq!(actual, expected);
 }
+
+// ── Ancestor HELP (Python 7.2.0, PR #6320) ─────────────────────────────
+//
+// Python `HelpPanel.update_help` walks `focused_widget.ancestors_with_self`
+// and shows the HELP of the first widget that has one, so a focused widget
+// without HELP inherits its nearest ancestor's.
+
+#[textual::widget(base = VerticalGroup, override(help_markup))]
+struct HelpSection {
+    base: VerticalGroup,
+    help: &'static str,
+}
+
+impl HelpSection {
+    fn new(help: &'static str, base: VerticalGroup) -> Self {
+        Self { base, help }
+    }
+
+    fn help_markup(&self) -> Option<&str> {
+        Some(self.help)
+    }
+}
+
+#[textual::widget(base = Button, override(help_markup))]
+struct HelpfulButton {
+    base: Button,
+}
+
+impl HelpfulButton {
+    fn help_markup(&self) -> Option<&str> {
+        Some("## Own help")
+    }
+}
+
+struct AncestorHelpApp;
+
+impl TextualApp for AncestorHelpApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new()
+            .with_child(HelpSection::new(
+                "## Outer help",
+                VerticalGroup::new()
+                    .with_child(Button::new("plain").id("plain"))
+                    .with_child(Button::new("plain2").id("plain2"))
+                    .with_child(HelpfulButton {
+                        base: Button::new("own").id("own"),
+                    })
+                    .with_child(HelpSection::new(
+                        "## Inner help",
+                        VerticalGroup::new().with_child(Button::new("nested").id("nested")),
+                    )),
+            ))
+            .with_child(Button::new("orphan").id("orphan"))
+    }
+}
+
+fn help_panel_text(pilot: &mut textual::runtime::Pilot) -> (String, bool) {
+    let panel = pilot.app().query_one("HelpPanel").unwrap();
+    pilot
+        .app_mut()
+        .with_widget_mut_as::<HelpPanel, _>(panel, |p| (p.help().to_string(), p.showing_help()))
+        .unwrap()
+}
+
+/// End-to-end delivery: the runtime's focused-help update must reach a
+/// HelpPanel that is not an ancestor of the focused widget (the panel is
+/// mounted under the screen root by `action_show_help_panel`).
+#[test]
+fn help_panel_receives_focused_widget_help_end_to_end() {
+    AncestorHelpApp
+        .run_test(|pilot| {
+            assert_eq!(pilot.app_mut().action_show_help_panel(), Ok(true));
+            pilot.pause()?;
+
+            pilot.app_mut().action_focus("own").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Own help".to_string(), true));
+
+            pilot.app_mut().action_focus("orphan").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), (String::new(), false));
+
+            pilot.app_mut().action_focus("own").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Own help".to_string(), true));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn help_panel_shows_nearest_ancestor_help_when_focused_widget_has_none() {
+    AncestorHelpApp
+        .run_test(|pilot| {
+            assert_eq!(pilot.app_mut().action_show_help_panel(), Ok(true));
+            pilot.pause()?;
+
+            // Focused widget without HELP: the enclosing section's HELP wins.
+            pilot.app_mut().action_focus("plain").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Outer help".to_string(), true));
+
+            // The focused widget's own HELP beats any ancestor's.
+            pilot.app_mut().action_focus("own").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Own help".to_string(), true));
+
+            // The NEAREST ancestor with HELP wins over farther ones.
+            pilot.app_mut().action_focus("nested").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Inner help".to_string(), true));
+
+            // Back to an inherited source after a different one: the change
+            // detection must re-dispatch (the source node differs again).
+            pilot.app_mut().action_focus("plain2").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Outer help".to_string(), true));
+
+            // No widget on the focus chain has HELP: the help section clears.
+            pilot.app_mut().action_focus("orphan").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), (String::new(), false));
+
+            // And it comes back when focus re-enters a section with HELP.
+            pilot.app_mut().action_focus("plain").unwrap();
+            pilot.pause()?;
+            assert_eq!(help_panel_text(pilot), ("## Outer help".to_string(), true));
+            Ok(())
+        })
+        .unwrap();
+}

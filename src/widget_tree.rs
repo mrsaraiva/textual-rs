@@ -566,6 +566,40 @@ impl WidgetTree {
         }
     }
 
+    /// Add and remove classes on a node in one atomic batch (Python
+    /// `DOMNode.update_classes`). Each `(name, add)` pair adds `name` when
+    /// `add` is true and removes it otherwise. The input is read like a Python
+    /// mapping: if a name appears more than once, its last entry wins.
+    ///
+    /// Returns `true` when the node's class set actually changed, so callers
+    /// can request a single restyle for the whole batch (and none for a no-op).
+    pub fn update_classes<I, S>(&mut self, node: NodeId, classes: I) -> bool
+    where
+        I: IntoIterator<Item = (S, bool)>,
+        S: AsRef<str>,
+    {
+        let mut ops: Vec<(String, bool)> = Vec::new();
+        for (name, add) in classes {
+            let name = name.as_ref();
+            match ops.iter_mut().find(|(existing, _)| existing == name) {
+                Some(entry) => entry.1 = add,
+                None => ops.push((name.to_string(), add)),
+            }
+        }
+        let Some(n) = self.arena.get_mut(node) else {
+            return false;
+        };
+        let mut changed = false;
+        for (name, add) in ops {
+            changed |= if add {
+                n.classes.insert(name)
+            } else {
+                n.classes.remove(&name)
+            };
+        }
+        changed
+    }
+
     // -- Traversal (P1-09) --------------------------------------------------
 
     /// The parent of `node`, if any.
@@ -1350,6 +1384,34 @@ mod tests {
         assert!(!tree.has_class(root, "old"));
         assert!(tree.has_class(root, "new1"));
         assert!(tree.has_class(root, "new2"));
+    }
+
+    #[test]
+    fn update_classes_applies_adds_and_removes_atomically() {
+        let mut tree = WidgetTree::new();
+        let root = tree.set_root(TestWidget::boxed("Root"));
+        tree.add_class(root, "old");
+
+        let changed = tree.update_classes(root, [("new", true), ("old", false), ("absent", false)]);
+        assert!(changed);
+        assert!(tree.has_class(root, "new"));
+        assert!(!tree.has_class(root, "old"));
+        assert!(!tree.has_class(root, "absent"));
+
+        // Same request again: the class set is unchanged, so no change.
+        assert!(!tree.update_classes(root, [("new", true), ("old", false)]));
+
+        // Mapping semantics: the last entry for a name wins.
+        assert!(tree.update_classes(root, [("x", false), ("x", true)]));
+        assert!(tree.has_class(root, "x"));
+        assert!(tree.update_classes(root, vec![("x".to_string(), true), ("x".to_string(), false)]));
+        assert!(!tree.has_class(root, "x"));
+
+        // Owned maps work too.
+        let map: std::collections::BTreeMap<&str, bool> = [("a", true), ("new", false)].into();
+        assert!(tree.update_classes(root, map));
+        assert!(tree.has_class(root, "a"));
+        assert!(!tree.has_class(root, "new"));
     }
 
     #[test]

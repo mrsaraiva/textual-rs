@@ -124,6 +124,35 @@ fn toggle_class_flipping_display_relayouts_without_explicit_request() {
     .unwrap();
 }
 
+#[test]
+fn update_classes_flipping_display_relayouts_without_explicit_request() {
+    ClassDisplayApp.run_test(|pilot| {
+        pilot
+            .app_mut()
+            .query_mut("#panel")
+            .unwrap()
+            .update_classes([("visible", true), ("unused", false)]);
+        pilot.pause()?;
+        assert!(
+            panel_is_laid_out(pilot),
+            "update_classes adding \"visible\" must show the panel without an explicit relayout"
+        );
+
+        pilot
+            .app_mut()
+            .query_mut("#panel")
+            .unwrap()
+            .update_classes([("visible", false), ("other", true)]);
+        pilot.pause()?;
+        assert!(
+            !panel_is_laid_out(pilot),
+            "update_classes removing \"visible\" must hide the panel again"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 // The no-op guard (a class op that does not change the node's class set must
 // not force a relayout) is unit-tested next to the DomQueryMut implementation
 // in src/runtime/mod.rs, where `pending_force_relayout` is visible.

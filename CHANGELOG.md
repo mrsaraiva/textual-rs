@@ -7,6 +7,50 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `update_classes` for atomic class batches (Python 8.2.4)
+
+Port of Python `DOMNode.update_classes(classes: Mapping[str, bool])`. Available
+on the query handle (`app.query_mut(sel)?.update_classes([("-on", true),
+("-off", false)])`), on `WidgetCtx` (`ctx.update_classes(..)` for the
+widget's own node, `ctx.update_classes_on(node, ..)` for another node) and on
+`WidgetTree`. Accepts any iterator of `(name, bool)` pairs, including owned
+maps; a repeated name takes its last entry. The whole batch triggers one
+restyle, and none when the class set is unchanged. Python's `update` and
+`animate` flags are not ported (every Rust class op restyles, and the batch
+behaves like any other class op with respect to transitions).
+
+### Added: HelpPanel falls back to ancestor help (Python 7.2.0)
+
+When the focused widget has no `help_markup()`, the HelpPanel now shows the
+help of its nearest ancestor that has one, walking up to and including the
+screen root (Python `HelpPanel.update_help` walks `ancestors_with_self`; the
+App is not part of the walk). The focused widget's own help still wins.
+
+### Fixed: HelpPanel never showed the focused widget's help
+
+The runtime's focused-help update was sent from the help source widget, so it
+only bubbled up that widget's ancestors and never reached the `HelpPanel`
+mounted beside it under the screen root; the panel only ever saw the "cleared"
+update. Both updates are now broadcast from the runtime sender (the provider
+stays in the payload), and the headless `Pilot` pump runs the same
+focused-help step as the live loop.
+
+### Added: TextArea `super+z`, `super+y` and `super+backspace`
+
+Python `TextArea.BINDINGS` binds `"ctrl+z,super+z"` to undo,
+`"ctrl+y,super+y"` to redo and `"ctrl+u,super+backspace"` to
+`delete_to_start_of_line`. TextArea now accepts the `super` variants
+(`ctrl+shift+z` still redoes). `super+backspace` was previously limited to
+single-line editors (`Input`, `MaskedInput`).
+
+### Changed: TextArea `ctrl+u` matches Python `delete_to_start_of_line`
+
+With the cursor at column 0, `ctrl+u` now deletes the selection if there is
+one, otherwise it deletes back over the newline, joining the line with the
+previous one (it used to do nothing). Away from column 0 it deletes from the
+cursor to the start of the current (wrapped) line, ignoring the selection
+anchor, as Python does. Each case is a single undoable edit.
+
 ### Changed: declared MSRV corrected to Rust 1.88
 
 `rust-version` said 1.85, but the crate already needed 1.88 (let-chains in

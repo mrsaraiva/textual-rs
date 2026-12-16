@@ -168,6 +168,14 @@ pub(crate) enum WidgetCommand {
     AddClass { target: CommandTarget, class: String },
     /// Remove a CSS class from the target node.
     RemoveClass { target: CommandTarget, class: String },
+    /// Add/remove several CSS classes on the target node as one atomic batch
+    /// (Python `DOMNode.update_classes`): `(name, true)` adds, `(name, false)`
+    /// removes. Raises a single invalidation, and none when the class set is
+    /// unchanged.
+    UpdateClasses {
+        target: CommandTarget,
+        classes: Vec<(String, bool)>,
+    },
     /// Run a downcast-wrapped closure against the resolved target widget with a
     /// fresh `WidgetCtx`. The closure is erased to `&mut dyn Widget` and
     /// downcasts to its captured concrete type at drain (a miss logs + drops).
@@ -482,6 +490,19 @@ impl App {
                     tree.remove_class(node, &class);
                 }
                 pending.request_flags(InvalidationFlags::layout());
+            }
+            WidgetCommand::UpdateClasses { target, classes } => {
+                let Some((tree_id, node)) = self.resolve_command_target(&target) else {
+                    return;
+                };
+                let changed = self
+                    .tree_by_id_mut(tree_id)
+                    .is_some_and(|tree| tree.update_classes(node, classes));
+                // One invalidation for the whole batch, none for a no-op
+                // (Python only calls `update_node_styles` when the set changed).
+                if changed {
+                    pending.request_flags(InvalidationFlags::layout());
+                }
             }
             WidgetCommand::UpdateWidget { target, apply } => {
                 let Some((tree_id, node)) = self.resolve_command_target(&target) else {
