@@ -2731,6 +2731,12 @@ impl Markdown {
         self.blocks.flush(ctx);
     }
 
+    /// Test access to the incremental block model.
+    #[cfg(test)]
+    pub(super) fn blocks_mut(&mut self) -> &mut super::markdown_blocks::MarkdownBlocks {
+        &mut self.blocks
+    }
+
     /// Extract all headings from the markdown as `(level, title)` pairs.
     ///
     /// Used by `MarkdownTableOfContents` to build the sidebar tree.
