@@ -732,9 +732,9 @@ checksum = "a96887878f22d7bad8a3b6dc5b7440e0ada9a245242924394987b21cf2210a4c"
 
 [[package]]
 name = "rich-rs"
-version = "1.2.2"
+version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c8586165c95f55e441a63b1e559dedcf75bce1099b19ebdafd9d6d04a05dcf8"
+checksum = "b4ae578b605ece7844e7a3692ff8300a46838cf283acff476bc763c99f69510d"
 dependencies = [
  "atty",
  "crossterm",

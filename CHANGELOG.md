@@ -29,6 +29,16 @@ parity 87/87, and real-app interactive parity are unchanged.
 - **Style cache probe:** the computed-style cache is checked against the live
   selector/style stacks by reference; the key is only built on a miss.
 
+### Changed: rich-rs 1.2.2 to 1.4.0
+
+- The `rich-rs` dependency (root crate and the `docs/examples` workspace) is
+  bumped from 1.2.2 to 1.4.0. This picks up the rich-rs perf work: debug logs
+  are only formatted when debug logging is enabled, and the default theme
+  stack shares its style maps via `Arc` instead of cloning them. The other
+  changes in that range (FFI bindings in 1.3.0, the additive `PureCapture`
+  API in 1.4.0) do not affect textual-rs. No behavior change: pty_parity
+  186/186 and visual parity 87/87 are unchanged.
+
 ## [1.1.0] - 2026-07-16
 
 The first minor release: full Python-parity depth plus a proven extension story,
