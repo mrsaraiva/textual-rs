@@ -82,3 +82,5 @@ tools/parity/setup-python-venv.sh
   Pygments 2.21 recolours `Name.Builtin` in the monokai style (breaks
   `parity_rich_log_keypress`), and without `pytz` the `world_clock*` examples
   crash on import, so their clocks never tick.
+- `pty_interactive` sets `COLORTERM=truecolor` for both child apps, so results
+  do not depend on the caller's shell.

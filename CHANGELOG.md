@@ -17,6 +17,9 @@ until the API stabilizes.
 - `tests/pty_interactive.rs` fails with one clear message pointing at the
   script when the interpreter is missing (`TEXTUAL_PARITY_PYTHON` overrides
   the path).
+- `tests/pty_interactive.rs` sets `COLORTERM=truecolor` for both child apps,
+  so results no longer depend on the caller's shell (without it, Rust fell
+  back to 256 colours and three colour-parity cases failed).
 
 ### Changed: declared MSRV corrected to Rust 1.88
 

@@ -409,6 +409,9 @@ fn spawn(kind: &AppKind) -> RunningApp {
 
     cmd.cwd(repo_root());
     cmd.env("TERM", "xterm-256color");
+    // Both apps must see the same colour capability, independent of the caller's
+    // shell: without this Rust drops to 256 colours and colour checks diverge.
+    cmd.env("COLORTERM", "truecolor");
     cmd.env("LANG", "en_US.UTF-8");
     cmd.env("COLUMNS", COLS.to_string());
     cmd.env("LINES", ROWS.to_string());
