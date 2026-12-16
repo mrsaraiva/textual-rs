@@ -15,9 +15,38 @@ pub(crate) fn apply_style_to_segments(
     }
     let rich_attrs = style.to_rich_without_colors();
     let fallback_bg = crate::style::parse_color_like("$background");
+    let parent_style_bg = parent_style.and_then(|s| s.bg);
     let parent_bg = crate::css::current_composited_background()
-        .or_else(|| parent_style.and_then(|s| s.bg))
+        .or(parent_style_bg)
         .or(fallback_bg);
+    // Native ANSI text-opacity (Python `TextOpacity.process_segments` with
+    // `native_ansi=True`) only differs for segments over the terminal-default
+    // background. That is the widget's own surface when neither the widget nor
+    // any ancestor (nor the theme `$background`) paints a color, as with the
+    // `ansi_default` surfaces of the ANSI themes. Resolve it once per call, and
+    // only in native mode, so the truecolor path does no extra work.
+    //
+    // `ansi_default` has no `SimpleColor::Default` form in `style::Color` yet,
+    // so that surface is emitted as its flattened RGB value. Cells whose bg is
+    // exactly that value (content widgets bake the surface into their
+    // segments) are therefore the default-background cells, the same
+    // own-surface test the `background-tint` pass below uses.
+    let terminal_default_surface = if style.text_opacity.is_some_and(|o| o < 100)
+        && super::context::native_ansi_active()
+        && style.bg.is_none_or(|bg| bg.a <= 0.0)
+        && super::resolver::current_composited_background_is_default().unwrap_or_else(|| {
+            parent_style_bg
+                .or(fallback_bg)
+                .is_none_or(|bg| bg.a <= 0.0)
+        }) {
+        Some(
+            parent_bg
+                .unwrap_or(crate::style::Color::rgb(0, 0, 0))
+                .to_simple_opaque(),
+        )
+    } else {
+        None
+    };
     segments
         .into_iter()
         .map(|mut seg| {
@@ -141,6 +170,23 @@ pub(crate) fn apply_style_to_segments(
                 }
             }
             let text_opacity = style.text_opacity.map(|value| value as f32 / 100.0);
+            // Python `TextOpacity.process_segments(native_ansi=True)`: when the
+            // segment's background is the terminal default the real blend is
+            // unknowable, so the foreground is kept as is (no RGB blend) and
+            // `dim` stands in for opacity <= 50%. Other segments (an explicit
+            // or painted background) still blend.
+            let native_opacity = if terminal_default_surface
+                .is_some_and(|surface| explicit_bg.is_none_or(|bg| bg == surface))
+            {
+                text_opacity
+            } else {
+                None
+            };
+            let blend_opacity = if native_opacity.is_some() {
+                None
+            } else {
+                text_opacity
+            };
             // Only stamp the widget's resolved foreground onto segments carrying a
             // visible glyph. Whitespace-only fill (padding, content-area extend,
             // blank rows) must keep fg = terminal-default unless it was given an
@@ -179,7 +225,7 @@ pub(crate) fn apply_style_to_segments(
 
                 if let Some(fg) = style.fg {
                     let mut fg = fg;
-                    if let Some(opacity) = text_opacity {
+                    if let Some(opacity) = blend_opacity {
                         fg = TextOpacity::<()>::apply_alpha(fg, opacity);
                     }
                     let flat = fg.flatten_over(bg_for_text);
@@ -187,7 +233,7 @@ pub(crate) fn apply_style_to_segments(
                     style_changed = true;
                 } else if let Some(auto) = style.fg_auto {
                     let auto_alpha = auto.alpha();
-                    let effective_alpha = if let Some(opacity) = text_opacity {
+                    let effective_alpha = if let Some(opacity) = blend_opacity {
                         (auto_alpha * opacity).clamp(0.0, 1.0)
                     } else {
                         auto_alpha
@@ -200,7 +246,7 @@ pub(crate) fn apply_style_to_segments(
                     s.color = Some(flat.to_simple_opaque());
                     style_changed = true;
                 }
-            } else if let (Some(opacity), Some(existing)) = (text_opacity, s.color) {
+            } else if let (Some(opacity), Some(existing)) = (blend_opacity, s.color) {
                 let bg_for_text = s
                     .bgcolor
                     .map(crate::style::color_from_simple)
@@ -212,6 +258,13 @@ pub(crate) fn apply_style_to_segments(
                     opacity,
                 );
                 s.color = Some(flat.to_simple_opaque());
+                style_changed = true;
+            }
+            if let Some(opacity) = native_opacity
+                && TextOpacity::<()>::native_ansi_dims(opacity)
+                && s.color.is_some()
+            {
+                s.dim = Some(true);
                 style_changed = true;
             }
             if let Some(tint) = style.tint {

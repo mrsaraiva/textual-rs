@@ -25,7 +25,7 @@ pub(crate) use selectors::{
     current_ancestor_composited_background, current_composited_background, current_host_style,
     cover_selector_meta, current_parent_style, current_self_style,
     frozen_ancestor_bg_override, set_frozen_ancestor_bg_override,
-    layout_fields_equal, mark_live_widget_meta,
+    layout_fields_equal, mark_live_widget_meta, native_ansi_active,
     node_selector_meta, node_selector_meta_from_node, parse_selector_list, pop_style_context,
     push_style_context,
     resolve_node_style, resolve_style, resolve_style_for_meta,

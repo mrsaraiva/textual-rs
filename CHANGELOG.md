@@ -7,6 +7,24 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: text opacity under native ANSI dims instead of blending RGB (Python 8.2.7)
+
+Ports Python Textual 8.2.7 (PR #6546). Native ANSI mode used to blend
+`text-opacity` into new RGB foreground colors, and the frame `dim` pre-blend
+turned `dim` into RGB as well.
+
+- On the terminal-default background, an opacity of 50% or less now sets the
+  `dim` attribute and keeps the foreground as is. Above 50% the text is left
+  untouched. This matches Python's `opacity <= 0.5` check. Segments over a
+  painted background still blend, as in Python. 0% still blanks the text.
+- The frame `dim` pre-blend (the dim half of Python's `ANSIToTruecolor`
+  filter) is skipped in native ANSI mode, so `dim` reaches the terminal as
+  SGR 2.
+- `TextOpacity::process_segments_with_native_ansi` and
+  `TextOpacity::native_ansi_dims` mirror Python's new `native_ansi` parameter.
+  `process_segments` is unchanged.
+- Truecolor mode is unchanged.
+
 ### Added: native-ANSI theme mode follows the theme (Python 8.2.5)
 
 Ports Python Textual 8.2.5 (PR #6513). Native ANSI mode is now resolved per

@@ -365,6 +365,33 @@ pub(crate) fn current_composited_background() -> Option<crate::style::Color> {
     })
 }
 
+/// Whether the surface [`current_composited_background`] composes is the
+/// terminal default, i.e. no ancestor on the style stack (nor the theme
+/// `$background` it starts from) paints any color.
+///
+/// `ansi_default` parses to a fully transparent color, so under an ANSI theme
+/// this is the Rust form of Python's `style.bgcolor.is_default` check.
+/// Returns `None` when the stack carries no background at all (the same case
+/// in which `current_composited_background` returns `None`).
+pub(crate) fn current_composited_background_is_default() -> Option<bool> {
+    let fallback_clear =
+        crate::style::parse_color_like("$background").is_none_or(|c| c.a <= 0.0);
+    STYLE_STACK.with(|stack| {
+        let stack = stack.borrow();
+        let mut saw_background = false;
+        let mut clear = fallback_clear;
+        for style in stack.iter() {
+            if let Some(bg) = style.bg {
+                saw_background = true;
+                if bg.a > 0.0 || style.background_tint.is_some() {
+                    clear = false;
+                }
+            }
+        }
+        saw_background.then_some(clear)
+    })
+}
+
 // -- Frozen ancestor surface override (Python `visual_style` cache parity) ---
 
 thread_local! {

@@ -89,6 +89,14 @@ pub(super) fn app_runtime_pseudos() -> AppRuntimePseudos {
     APP_RUNTIME_PSEUDOS.with(|v| *v.borrow())
 }
 
+/// Whether the current render runs in native-ANSI mode (Python
+/// `App.native_ansi_color`, exposed to rendering as the `:ansi` runtime
+/// pseudo). When `true`, Python's `ANSIToTruecolor` line filter is disabled,
+/// so ANSI colors and the `dim` attribute reach the terminal untouched.
+pub(crate) fn native_ansi_active() -> bool {
+    app_runtime_pseudos().ansi
+}
+
 // -- Focus-within context ---------------------------------------------------
 
 /// RAII guard that restores the previous `:focus-within` set on drop.
