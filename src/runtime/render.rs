@@ -365,7 +365,7 @@ impl App {
         let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
             dark: self.dark_mode,
             inline: self.app_inline,
-            ansi: self.app_ansi,
+            ansi: self.native_ansi_color(),
             nocolor: self.app_nocolor,
         });
 

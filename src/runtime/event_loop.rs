@@ -2650,7 +2650,7 @@ impl App {
                 let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
                     dark: self.dark_mode,
                     inline: self.app_inline,
-                    ansi: self.app_ansi,
+                    ansi: self.native_ansi_color(),
                     nocolor: self.app_nocolor,
                 });
                 let _guard = set_style_context(sheet);
@@ -4277,7 +4277,7 @@ impl App {
                 let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
                     dark: self.dark_mode,
                     inline: self.app_inline,
-                    ansi: self.app_ansi,
+                    ansi: self.native_ansi_color(),
                     nocolor: self.app_nocolor,
                 });
                 let _guard = set_style_context(sheet);
@@ -4451,7 +4451,7 @@ impl App {
         let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
             dark: self.dark_mode,
             inline: self.app_inline,
-            ansi: self.app_ansi,
+            ansi: self.native_ansi_color(),
             nocolor: self.app_nocolor,
         });
         let _guard = set_style_context(sheet);
@@ -5605,6 +5605,18 @@ impl App {
             .map(crate::style::color_from_simple)
     }
 
+    /// Read the full rendered rich style (colors exactly as emitted, plus text
+    /// attributes such as `dim`) of the cell at `(x, y)` in the in-memory
+    /// frame. Unlike [`App::frame_cell_fg`] / [`App::frame_cell_bg`] this does
+    /// not convert indexed colors to RGB, so Pilot-driven tests can assert
+    /// whether a cell carries a native ANSI color or an RGB one.
+    pub fn frame_cell_style(&self, x: usize, y: usize) -> Option<rich_rs::Style> {
+        if x >= self.frame.width || y >= self.frame.height {
+            return None;
+        }
+        self.frame.get(x, y).style
+    }
+
     /// Read the resolved foreground color of the rendered cell at `(x, y)` in
     /// the in-memory frame (companion to [`App::frame_cell_bg`]). Used by
     /// Pilot-driven tests to assert visible text colour.
@@ -5791,7 +5803,7 @@ impl App {
                 AppRuntimePseudos {
                     dark: self.dark_mode,
                     inline: self.app_inline,
-                    ansi: self.app_ansi,
+                    ansi: self.native_ansi_color(),
                     nocolor: self.app_nocolor,
                 },
             )
@@ -5803,7 +5815,7 @@ impl App {
                 AppRuntimePseudos {
                     dark: self.dark_mode,
                     inline: self.app_inline,
-                    ansi: self.app_ansi,
+                    ansi: self.native_ansi_color(),
                     nocolor: self.app_nocolor,
                 },
             )
@@ -5893,7 +5905,7 @@ impl App {
         let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
             dark: self.dark_mode,
             inline: self.app_inline,
-            ansi: self.app_ansi,
+            ansi: self.native_ansi_color(),
             nocolor: self.app_nocolor,
         });
         let _guard = set_style_context(sheet);
@@ -6761,7 +6773,7 @@ impl App {
         let _pseudo_state = set_app_runtime_pseudos(AppRuntimePseudos {
             dark: self.dark_mode,
             inline: self.app_inline,
-            ansi: self.app_ansi,
+            ansi: self.native_ansi_color(),
             nocolor: self.app_nocolor,
         });
         let _guard = set_style_context(sheet);

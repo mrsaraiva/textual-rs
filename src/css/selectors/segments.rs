@@ -247,8 +247,9 @@ pub(crate) fn apply_style_to_segments(
 /// active ANSI terminal theme (MONOKAI when dark, ALABASTER when light);
 /// 8-bit colors map through rich's fixed 256-color palette.
 ///
-/// Mirroring Python's `enabled=not app.ansi_color`, the pass is skipped when
-/// the app runs in native-ANSI mode (`:ansi` runtime pseudo).
+/// Mirroring Python's `enabled=not app.native_ansi_color`, the pass is skipped
+/// when the app runs in native-ANSI mode (`:ansi` runtime pseudo, resolved by
+/// `App::native_ansi_color` from `App::ansi_color` or the theme's `ansi` flag).
 ///
 /// NOTE: the dim pre-blend half of Python's filter (`dim_color` + strip dim)
 /// is NOT ported here — that is the tracked global-dim follow-up; widgets that

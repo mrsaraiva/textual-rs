@@ -193,6 +193,16 @@ fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Seed `App::ansi_color` from `TEXTUAL_APP_ANSI`: `1` forces native ANSI on,
+/// `0` forces it off, anything else (including unset) follows the theme.
+fn ansi_color_from_env(value: Option<&str>) -> Option<bool> {
+    match value.map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
 /// Snapshot-style query result over arena node ids.
 #[derive(Debug, Clone)]
 pub struct DomQuery {
@@ -648,7 +658,16 @@ pub struct App {
     pointer_shape: PointerShape,
     app_active: bool,
     app_inline: bool,
-    app_ansi: bool,
+    /// Explicit native-ANSI override (Python `App.ansi_color`).
+    ///
+    /// `None` follows the active theme's `ansi` flag; `Some(true)` keeps ANSI
+    /// colors native (truecolor filter off, `:ansi` matches); `Some(false)`
+    /// converts ANSI colors to truecolor even on an ANSI theme. Resolved by
+    /// [`App::native_ansi_color`].
+    ansi_color: Option<bool>,
+    /// Cached `ansi` flag of the active named theme (Python
+    /// `App.current_theme.ansi`), refreshed on every theme switch.
+    theme_ansi: bool,
     app_nocolor: bool,
     /// Focused widget snapshot captured when app loses terminal focus.
     ///
@@ -900,7 +919,8 @@ impl App {
             pointer_shape: PointerShape::Default,
             app_active: true,
             app_inline: false,
-            app_ansi: matches!(std::env::var("TEXTUAL_APP_ANSI").ok().as_deref(), Some("1")),
+            ansi_color: ansi_color_from_env(std::env::var("TEXTUAL_APP_ANSI").ok().as_deref()),
+            theme_ansi: false,
             app_nocolor: matches!(
                 std::env::var("TEXTUAL_APP_NOCOLOR").ok().as_deref(),
                 Some("1")
@@ -1365,17 +1385,70 @@ impl App {
     /// Configure runtime pseudo-class state used by CSS selectors.
     ///
     /// This controls `:inline`, `:ansi`, and `:nocolor` matching during style
-    /// resolution. Defaults are `inline=false`, `ansi`/`nocolor` from
-    /// `TEXTUAL_APP_ANSI`/`TEXTUAL_APP_NOCOLOR` at startup.
+    /// resolution. Defaults are `inline=false`, `nocolor` from
+    /// `TEXTUAL_APP_NOCOLOR` at startup, and `ansi` following
+    /// [`App::native_ansi_color`].
+    ///
+    /// The `ansi` argument is an explicit override: it is equivalent to
+    /// `set_ansi_color(Some(ansi))` (Python `App.ansi_color = ansi`), so it
+    /// also wins over the active theme's `ansi` flag. Use
+    /// [`App::set_ansi_color`] with `None` to follow the theme again.
     pub fn set_css_runtime_pseudos(&mut self, inline: bool, ansi: bool, nocolor: bool) {
         self.app_inline = inline;
-        self.app_ansi = ansi;
         self.app_nocolor = nocolor;
+        self.set_ansi_color(Some(ansi));
     }
 
     /// Return current runtime pseudo-class flags (`inline`, `ansi`, `nocolor`).
+    ///
+    /// `ansi` is the resolved [`App::native_ansi_color`].
     pub fn css_runtime_pseudos(&self) -> (bool, bool, bool) {
-        (self.app_inline, self.app_ansi, self.app_nocolor)
+        (self.app_inline, self.native_ansi_color(), self.app_nocolor)
+    }
+
+    /// The explicit native-ANSI override (Python `App.ansi_color`).
+    ///
+    /// `None` (the default) means "follow the active theme's `ansi` flag".
+    /// Seeded from `TEXTUAL_APP_ANSI` at startup (`1` -> `Some(true)`,
+    /// `0` -> `Some(false)`).
+    pub fn ansi_color(&self) -> Option<bool> {
+        self.ansi_color
+    }
+
+    /// Set the native-ANSI override (Python `App.ansi_color = value`).
+    ///
+    /// - `Some(true)`: allow native ANSI colors (the ANSI-to-truecolor filter
+    ///   is disabled and the `:ansi` pseudo-class matches),
+    /// - `Some(false)`: convert ANSI colors to truecolor, even on an ANSI theme,
+    /// - `None`: use the active theme's `ansi` flag (`ansi-dark`/`ansi-light`).
+    ///
+    /// When the resolved [`App::native_ansi_color`] changes, the whole UI is
+    /// restyled and repainted on the next frame.
+    pub fn set_ansi_color(&mut self, ansi_color: Option<bool>) {
+        let before = self.native_ansi_color();
+        self.ansi_color = ansi_color;
+        if self.native_ansi_color() != before {
+            self.invalidate_for_native_ansi_change();
+        }
+    }
+
+    /// Whether the app renders with native ANSI colors (Python
+    /// `App.native_ansi_color`).
+    ///
+    /// Returns [`App::ansi_color`] when it is set, otherwise the active
+    /// theme's `ansi` flag. This single value drives the `:ansi` pseudo-class,
+    /// the ANSI-to-truecolor segment filter, the frame `dim` pre-blend, and the
+    /// native-ANSI `text-opacity` rule.
+    pub fn native_ansi_color(&self) -> bool {
+        self.ansi_color.unwrap_or(self.theme_ansi)
+    }
+
+    /// Native-ANSI state flipped: every `:ansi` rule may now (un)match and every
+    /// rendered line must be re-filtered, so force a full restyle + repaint.
+    /// The computed-style cache is keyed on the selector states (which carry
+    /// `ansi`), so the forced relayout re-resolves against the new state.
+    fn invalidate_for_native_ansi_change(&mut self) {
+        self.pending_force_relayout = true;
     }
 
     fn validate_selector(selector: &str) -> std::result::Result<(), QueryError> {
@@ -3408,6 +3481,15 @@ impl App {
     ///
     /// Mirrors Python `App.register_theme`.
     pub fn register_theme(&mut self, theme: crate::theme::NamedTheme) {
+        // Re-registering the ACTIVE theme may change its `ansi` flag; Python's
+        // `native_ansi_color` reads `current_theme.ansi` live.
+        if theme.name == self.theme_name && theme.ansi != self.theme_ansi {
+            let native_before = self.native_ansi_color();
+            self.theme_ansi = theme.ansi;
+            if self.native_ansi_color() != native_before {
+                self.invalidate_for_native_ansi_change();
+            }
+        }
         crate::theme::register_theme(theme);
     }
 
@@ -3448,8 +3530,17 @@ impl App {
         if !crate::theme::set_active_theme(name) {
             return false;
         }
+        let native_before = self.native_ansi_color();
+        let named = crate::theme::get_theme(name);
         self.theme_name = name.to_string();
-        self.dark_mode = crate::theme::get_theme(name).map(|t| t.dark).unwrap_or(true);
+        self.dark_mode = named.as_ref().map(|t| t.dark).unwrap_or(true);
+        // Python `native_ansi_color` reads `current_theme.ansi`, and
+        // `_watch_theme` -> `_refresh_truecolor_filter` re-derives the
+        // ANSI-to-truecolor filter from it on every theme switch.
+        self.theme_ansi = named.map(|t| t.ansi).unwrap_or(false);
+        if self.native_ansi_color() != native_before {
+            self.invalidate_for_native_ansi_change();
+        }
         self.rebuild_base_from_active_theme();
         self.refresh_css_for_theme();
         true
@@ -7067,5 +7158,45 @@ mod tests {
         let guard = observe.lock().unwrap();
         let typed = guard.downcast_ref::<FakeAppStruct>().unwrap();
         assert_eq!(typed.value, 4, "app-struct field bumped once per fire");
+    }
+
+    #[test]
+    fn ansi_color_env_seed_maps_to_explicit_override() {
+        assert_eq!(ansi_color_from_env(Some("1")), Some(true));
+        assert_eq!(ansi_color_from_env(Some("0")), Some(false));
+        assert_eq!(ansi_color_from_env(Some("")), None);
+        assert_eq!(ansi_color_from_env(Some("yes")), None);
+        assert_eq!(ansi_color_from_env(None), None);
+    }
+
+    #[test]
+    fn native_ansi_color_prefers_override_then_theme_flag() {
+        // Python `native_ansi_color`:
+        // `current_theme.ansi if ansi_color is None else ansi_color`.
+        let mut app = App::new().expect("app should initialize");
+        app.ansi_color = None;
+        app.theme_ansi = false;
+        app.pending_force_relayout = false;
+        assert!(!app.native_ansi_color());
+
+        // An ANSI theme flips native mode when there is no override.
+        app.theme_ansi = true;
+        assert!(app.native_ansi_color());
+
+        // Explicit `Some(false)` wins over the theme and requests a restyle.
+        app.set_ansi_color(Some(false));
+        assert_eq!(app.ansi_color(), Some(false));
+        assert!(!app.native_ansi_color());
+        assert!(!app.css_runtime_pseudos().1);
+        assert!(app.take_pending_force_relayout());
+
+        // Setting the same resolved value again does not invalidate.
+        app.set_ansi_color(Some(false));
+        assert!(!app.take_pending_force_relayout());
+
+        // `None` follows the theme again.
+        app.set_ansi_color(None);
+        assert!(app.native_ansi_color());
+        assert!(app.take_pending_force_relayout());
     }
 }
