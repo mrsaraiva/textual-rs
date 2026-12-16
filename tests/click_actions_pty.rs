@@ -152,6 +152,9 @@ fn click_at_click_span_fires_action_and_changes_background() {
     let mut cmd = CommandBuilder::new(bin);
     cmd.cwd(repo_root());
     cmd.env("TERM", "xterm-256color");
+    // The red-background check needs truecolor, independent of the caller's
+    // shell: without COLORTERM the app drops to 256 colours.
+    cmd.env("COLORTERM", "truecolor");
     cmd.env("LANG", "en_US.UTF-8");
     cmd.env("TEXTUAL_KEYBOARD_PROTOCOL", "off");
     cmd.env("TEXTUAL_SYNC_OUTPUT", "0");
