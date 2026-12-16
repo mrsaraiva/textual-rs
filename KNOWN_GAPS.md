@@ -115,9 +115,32 @@ Non-blocking items noted during the 1.1.0 release:
   absent on CI, so it runs only locally; a `TEXTUAL_PY_REF` harness override would let CI check out
   the reference and run it. `pty_parity` (committed goldens) is already a blocking CI job.
 
-## Interactive divergence classes (the 3 `pty_interactive` `#[ignore]`s)
+Added during the 1.2 upstream sync (2026-12-16):
 
-**All three are intentional divergences or the deferred 1.1 inline feature — no open bugs remain.**
+- **`questions01` grid `1fr` bug (real, `#[ignore = "BUG: ..."]`):** in a grid with
+  `align: center bottom`, `width: 1fr` Buttons render at their content width (26 cells, centred)
+  instead of filling their cell (56 cells), and the Label sits 8 rows lower than Python. A Rust
+  grid-layout gap; the Python side was ruled out (no layout changes between the July and
+  current references).
+- **Native ANSI mode keeps CSS `ansi_*` colors as RGB:** with the 1.2 native-ANSI theme mode,
+  rich-renderable indexed colors and `dim` reach the terminal natively, but CSS/theme `ansi_*`
+  names (and `ansi_default`) still resolve to RGB. Needs ANSI-preserving colors in
+  `style::Color`. `NO_COLOR` -> `NoColor`/`Monochrome` selection is also not ported.
+- **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
+  table-of-contents update when appended headings change (Python does).
+- **Parallel lib tests are flaky:** `cargo test --lib` with default threads fails 2 to 9
+  `runtime::` tests at random (shared process-wide UI-thread registration; off-UI-thread debug
+  assert in `commands.rs`). CI and the docs run `--test-threads=1`, which is clean. Folds into
+  the headless/mock driver item below.
+- **`pty_interactive` load flakiness:** the shared stable-frame wait gives up after 320 ms of
+  unchanged text, so under heavy machine load an app can be captured mid-paint (1 to 4 cases
+  per full run, all pass alone). Fix in the one shared helper (longer window or colour-aware
+  stability), not per test.
+
+## Interactive divergence classes (the 4 `pty_interactive` `#[ignore]`s)
+
+Three are intentional divergences or the deferred inline feature; the fourth is the
+`questions01` grid `1fr` bug listed in the follow-ups above.
 
 - **[divergence] Python-only startup crash** (`set_reactive01`) — the Python ref intentionally raises
   (pre-mount `query_one` → `NoMatches`, the doc's "wrong way"); reproducing a Rich traceback
