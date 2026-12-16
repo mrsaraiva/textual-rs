@@ -13,9 +13,10 @@
 //! converge commands with zero extra plumbing (the loop-convergence keystone).
 //!
 //! Commands so far: `AddClass`/`RemoveClass` (step 1), `UpdateWidget` (step 2),
-//! and the widget-owned timer commands `RegisterTimer`/`PauseTimer`/
-//! `ResumeTimer`/`StopTimer` (step 4). The mount/style/recompose/post commands
-//! arrive in step 5.
+//! the widget-owned timer commands `RegisterTimer`/`PauseTimer`/
+//! `ResumeTimer`/`StopTimer` (step 4), and `SpliceChildren` (incremental
+//! own-children replacement, used by `Markdown::append`). The
+//! mount/style/recompose/post commands arrive in step 5.
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
@@ -222,6 +223,25 @@ pub(crate) enum WidgetCommand {
     AbsorbOutcome {
         node: NodeId,
         outcome: Box<DispatchOutcome>,
+    },
+    /// Replace the trailing arena children of the target node: every child at
+    /// index `retain` or beyond is removed (with its subtree), then `mount` is
+    /// mounted in order after the retained prefix through the canonical
+    /// compose-aware mount path. Python parity: the `remove()` +
+    /// `mount_all(..)` pair `Markdown.append` performs on its own block
+    /// children. Applying it as a deferred command keeps the structural
+    /// mutation out of the dispatch-time tree borrow; the cost is proportional
+    /// to the replaced tail, unlike a full recompose.
+    ///
+    /// `expected_len` is the child count the enqueuing widget believed the node
+    /// had when it computed the splice. A mismatch at drain time (something else
+    /// rebuilt the node's children in between) drops the command with a debug
+    /// log rather than splicing against a list it was not computed for.
+    SpliceChildren {
+        target: CommandTarget,
+        retain: usize,
+        expected_len: usize,
+        mount: Vec<Box<dyn Widget>>,
     },
     /// Pause a timer by id (deferred `TimerHandle::pause`).
     PauseTimer(u64),
@@ -543,6 +563,37 @@ impl App {
                 // stop) lands through the same absorb path a live dispatch uses.
                 // Deliberately NOT gated on `node` liveness (see the variant doc).
                 self.absorb_outcome(&mut outcome, pending, InvalidationScope::Global);
+            }
+            WidgetCommand::SpliceChildren {
+                target,
+                retain,
+                expected_len,
+                mount,
+            } => {
+                let Some((tree_id, node)) = self.resolve_command_target(&target) else {
+                    return;
+                };
+                let Some(tree) = self.tree_by_id_mut(tree_id) else {
+                    return;
+                };
+                let actual_len = tree.children(node).len();
+                if actual_len != expected_len || retain > actual_len {
+                    crate::debug::debug_message(&format!(
+                        "[widget-command] dropped SpliceChildren for {node:?}: expected \
+                         {expected_len} children (retain {retain}), found {actual_len}"
+                    ));
+                    return;
+                }
+                tree.remove_children_from(node, retain);
+                let declarations = mount
+                    .into_iter()
+                    .map(crate::compose::ChildDecl::new)
+                    .collect();
+                App::mount_declarations(tree, node, declarations);
+                // Same invalidation as a recompose: the node's subtree geometry
+                // changed and new nodes need styles + paint.
+                pending.request_flags(InvalidationFlags::layout());
+                pending.request_full_content();
             }
             WidgetCommand::PauseTimer(id) => {
                 self.timers.pause(id);

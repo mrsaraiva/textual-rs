@@ -188,6 +188,30 @@ impl<'a> WidgetCtx<'a> {
         }
     }
 
+    /// Replace this widget's own trailing arena children (deferred): the
+    /// children at index `retain` and beyond are removed and `widgets` are
+    /// mounted after the retained prefix. `expected_len` is the child count the
+    /// caller believes its node currently has (including splices it already
+    /// enqueued); the flush drops the splice on a mismatch instead of corrupting
+    /// an unexpected child list. See [`WidgetCommand::SpliceChildren`].
+    ///
+    /// Crate-internal for now: it backs `Markdown::append`'s incremental block
+    /// updates. A public `mount`/`remove` surface for widget handlers is a
+    /// separate design item (the step 5 mount commands).
+    pub(crate) fn splice_children(
+        &mut self,
+        retain: usize,
+        expected_len: usize,
+        widgets: Vec<Box<dyn Widget>>,
+    ) {
+        enqueue_widget_command(WidgetCommand::SpliceChildren {
+            target: self_node_target(self.node_id()),
+            retain,
+            expected_len,
+            mount: widgets,
+        });
+    }
+
     /// Add a CSS class to an arbitrary node (command-queue path). Footgun closer
     /// for `ReactiveCtx::add_class_to`.
     pub fn add_class_to(&mut self, node: crate::node_id::NodeId, class: &str) {
@@ -500,6 +524,60 @@ mod tests {
 
         let tree = app.widget_tree.as_ref().unwrap();
         assert_eq!(probe_value(tree, root_a), 99);
+    }
+
+    fn child_values(tree: &WidgetTree, parent: NodeId) -> Vec<u32> {
+        tree.children(parent)
+            .iter()
+            .map(|&child| probe_value(tree, child))
+            .collect()
+    }
+
+    /// `splice_children` replaces only the trailing children, keeping the
+    /// retained prefix nodes (same NodeIds) in place.
+    #[test]
+    fn splice_children_replaces_tail_and_keeps_prefix() {
+        let _ = take_widget_commands();
+
+        let (mut tree, root) = build_probe_tree(0);
+        let kept = tree.mount(root, Box::new(Probe { value: 1 }));
+        tree.mount(root, Box::new(Probe { value: 2 }));
+        tree.mount(root, Box::new(Probe { value: 3 }));
+        let mut app = test_app_with_tree(tree);
+
+        let mut ev = EventCtx::default();
+        let mut wctx = WidgetCtx::new(root, &mut ev);
+        wctx.splice_children(
+            1,
+            3,
+            vec![Box::new(Probe { value: 7 }), Box::new(Probe { value: 8 })],
+        );
+        drop(wctx);
+        flush_commands(&mut app);
+
+        let tree = app.widget_tree.as_ref().unwrap();
+        assert_eq!(child_values(tree, root), vec![1, 7, 8]);
+        assert_eq!(tree.children(root)[0], kept, "retained prefix keeps its node");
+    }
+
+    /// A splice computed against a child count the node no longer has is
+    /// dropped instead of corrupting the child list.
+    #[test]
+    fn splice_children_drops_on_child_count_mismatch() {
+        let _ = take_widget_commands();
+
+        let (mut tree, root) = build_probe_tree(0);
+        tree.mount(root, Box::new(Probe { value: 1 }));
+        let mut app = test_app_with_tree(tree);
+
+        let mut ev = EventCtx::default();
+        let mut wctx = WidgetCtx::new(root, &mut ev);
+        wctx.splice_children(0, 4, vec![Box::new(Probe { value: 9 })]);
+        drop(wctx);
+        flush_commands(&mut app);
+
+        let tree = app.widget_tree.as_ref().unwrap();
+        assert_eq!(child_values(tree, root), vec![1]);
     }
 
     struct ModalScreenStub;

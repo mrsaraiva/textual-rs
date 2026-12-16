@@ -496,6 +496,26 @@ impl WidgetTree {
         }
     }
 
+    /// Remove the children of `parent` at index `start` and beyond (and their
+    /// descendants), keeping the first `start` children intact.
+    ///
+    /// `start >= len` is a no-op; `start == 0` is equivalent to
+    /// [`remove_children`](Self::remove_children). Emits `Unmount` lifecycle
+    /// events for all removed descendants. Used by incremental child updates
+    /// (for example `Markdown::append` replacing its trailing block widgets)
+    /// so the cost is proportional to the removed tail, not the whole list.
+    pub fn remove_children_from(&mut self, parent: NodeId, start: usize) {
+        let removed: Vec<NodeId> = match self.arena.get_mut(parent) {
+            Some(parent_node) if start < parent_node.children.len() => {
+                parent_node.children.split_off(start)
+            }
+            _ => return,
+        };
+        for child in removed {
+            self.remove_subtree_with_lifecycle(child);
+        }
+    }
+
     /// Move `node` from its current parent to `new_parent`.
     ///
     /// The node (and its subtree) is appended as the last child of `new_parent`.
@@ -1267,6 +1287,28 @@ mod tests {
         assert!(!tree.contains(b));
         assert!(!tree.contains(c));
         assert!(tree.children(root).is_empty());
+    }
+
+    #[test]
+    fn remove_children_from_keeps_prefix() {
+        let mut tree = WidgetTree::new();
+        let root = tree.set_root(TestWidget::boxed("Root"));
+        let a = tree.mount(root, TestWidget::boxed("A"));
+        let b = tree.mount(root, TestWidget::boxed("B"));
+        let c = tree.mount(root, TestWidget::boxed("C"));
+        let b_child = tree.mount(b, TestWidget::boxed("BChild"));
+
+        // Out-of-range start is a no-op.
+        tree.remove_children_from(root, 3);
+        assert_eq!(tree.children(root), &[a, b, c]);
+
+        tree.remove_children_from(root, 1);
+        assert_eq!(tree.children(root), &[a]);
+        assert!(tree.contains(a));
+        assert!(!tree.contains(b));
+        assert!(!tree.contains(b_child));
+        assert!(!tree.contains(c));
+        assert_eq!(tree.len(), 2);
     }
 
     // -- Move ----------------------------------------------------------------
