@@ -7,6 +7,14 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Changed: TextArea `ctrl+u` matches Python `delete_to_start_of_line`
+
+With the cursor at column 0, `ctrl+u` now deletes the selection if there is
+one, otherwise it deletes back over the newline, joining the line with the
+previous one (it used to do nothing). Away from column 0 it deletes from the
+cursor to the start of the current (wrapped) line, ignoring the selection
+anchor, as Python does. Each case is a single undoable edit.
+
 ### Changed: declared MSRV corrected to Rust 1.88
 
 `rust-version` said 1.85, but the crate already needed 1.88 (let-chains in

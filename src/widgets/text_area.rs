@@ -766,13 +766,37 @@ impl TextArea {
         });
     }
 
+    /// Keyboard delete-to-line-start (Python `action_delete_to_start_of_line`).
+    ///
+    /// - Cursor (selection end) at column 0: delete the selection if there is
+    ///   one, otherwise delete from the cursor to the location one grapheme to
+    ///   the left, which joins the line with the previous one (the newline is
+    ///   removed). At the document start this is a no-op.
+    /// - Otherwise: delete from the selection end back to the start of the
+    ///   current (wrapped) line, ignoring the selection anchor, exactly as
+    ///   Python does (`selection.end` -> `get_cursor_line_start_location()`).
+    ///
+    /// Every branch is a single history-recorded edit, so one undo restores it.
     fn delete_to_start_of_line(&mut self) {
-        if self.delete_selection_if_any() {
-            return;
-        }
-        if self.cursor.col > 0 {
-            let row = self.cursor.row;
-            self.edit(Edit::new("", (row, 0), (row, self.cursor.col), false));
+        let cursor = self.selection.end;
+        let (from, to) = if cursor.col == 0 {
+            let end = if self.selection.is_empty() {
+                self.cursor_left_pos(cursor)
+            } else {
+                cursor
+            };
+            (self.selection.start.location(), end.location())
+        } else {
+            let home = self.navigator.get_location_home(
+                &self.document,
+                &self.wrapped,
+                cursor.location(),
+                false,
+            );
+            (cursor.location(), home)
+        };
+        if from != to {
+            self.edit(Edit::new("", from, to, false));
         }
     }
 
