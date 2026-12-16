@@ -84,6 +84,7 @@ use std::time::{Duration, Instant};
 use tasks::AsyncTaskRuntime;
 pub use tasks::CallFromThreadError;
 pub use tasks::PushScreenWaitError;
+pub(crate) use tasks::{post_from_thread, ui_thread_running};
 use timers::{TimerCallback, TimerRuntime};
 use types::{
     AppNotification, BindingHintEntry, DEFAULT_NOTIFICATION_TIMEOUT, HitTestMap, PendingInvalidation,

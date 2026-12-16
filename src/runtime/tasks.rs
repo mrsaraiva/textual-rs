@@ -345,6 +345,30 @@ where
     result_rx.recv().map_err(|_| CallFromThreadError::Disconnected)
 }
 
+/// Post `job` to the UI thread without waiting for it to run (the
+/// fire-and-forget sibling of [`call_from_thread`], same queue, same drain).
+///
+/// For producers that must not block on the UI, such as a
+/// [`MarkdownStream`](crate::widgets::MarkdownStream) writer that keeps
+/// accumulating fragments while one delivery is in flight. Safe to call from
+/// any thread, including the UI thread itself (the job simply runs on the next
+/// drain). Returns `Err(NotRunning)` when no event loop is registered.
+pub(crate) fn post_from_thread<F>(job: F) -> Result<(), CallFromThreadError>
+where
+    F: FnOnce(&mut crate::runtime::App) + Send + 'static,
+{
+    let bridge = call_from_thread_bridge();
+    if !ui_thread_running() {
+        return Err(CallFromThreadError::NotRunning);
+    }
+    bridge
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(Box::new(job));
+    Ok(())
+}
+
 /// Drain and return all pending `call_from_thread` jobs.
 ///
 /// Invoked by the event loop once per tick. Each returned job must be run with
