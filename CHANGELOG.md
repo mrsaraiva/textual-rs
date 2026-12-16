@@ -7,6 +7,18 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `update_classes` for atomic class batches (Python 8.2.4)
+
+Port of Python `DOMNode.update_classes(classes: Mapping[str, bool])`. Available
+on the query handle (`app.query_mut(sel)?.update_classes([("-on", true),
+("-off", false)])`), on `WidgetCtx` (`ctx.update_classes(..)` for the
+widget's own node, `ctx.update_classes_on(node, ..)` for another node) and on
+`WidgetTree`. Accepts any iterator of `(name, bool)` pairs, including owned
+maps; a repeated name takes its last entry. The whole batch triggers one
+restyle, and none when the class set is unchanged. Python's `update` and
+`animate` flags are not ported (every Rust class op restyles, and the batch
+behaves like any other class op with respect to transitions).
+
 ### Added: HelpPanel falls back to ancestor help (Python 7.2.0)
 
 When the focused widget has no `help_markup()`, the HelpPanel now shows the

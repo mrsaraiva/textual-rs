@@ -188,6 +188,43 @@ impl<'a> WidgetCtx<'a> {
         }
     }
 
+    /// Add and remove CSS classes on this widget's own node in one atomic
+    /// batch (Python `self.update_classes({...})`, Textual 8.2.4).
+    ///
+    /// Each `(name, add)` pair adds `name` when `add` is true and removes it
+    /// otherwise; a name listed twice takes its last entry (mapping
+    /// semantics). Enqueues ONE deferred [`WidgetCommand::UpdateClasses`], so
+    /// the flush applies the whole batch and requests a single restyle (none
+    /// when the class set ends up unchanged), unlike a sequence of
+    /// `add_class`/`remove_class` calls.
+    ///
+    /// ```ignore
+    /// ctx.update_classes([("-active", active), ("-error", has_error)]);
+    /// ```
+    pub fn update_classes<I, S>(&mut self, classes: I)
+    where
+        I: IntoIterator<Item = (S, bool)>,
+        S: AsRef<str>,
+    {
+        let node = self.node_id();
+        self.update_classes_on(node, classes);
+    }
+
+    /// [`WidgetCtx::update_classes`] for an arbitrary node (command-queue path).
+    pub fn update_classes_on<I, S>(&mut self, node: crate::node_id::NodeId, classes: I)
+    where
+        I: IntoIterator<Item = (S, bool)>,
+        S: AsRef<str>,
+    {
+        enqueue_widget_command(WidgetCommand::UpdateClasses {
+            target: self_node_target(node),
+            classes: classes
+                .into_iter()
+                .map(|(name, add)| (name.as_ref().to_string(), add))
+                .collect(),
+        });
+    }
+
     /// Add a CSS class to an arbitrary node (command-queue path). Footgun closer
     /// for `ReactiveCtx::add_class_to`.
     pub fn add_class_to(&mut self, node: crate::node_id::NodeId, class: &str) {

@@ -391,6 +391,37 @@ impl<'a> DomQueryMut<'a> {
         self.absorb_class_change(changed_nodes)
     }
 
+    /// Add and remove classes in one atomic batch on every matched node
+    /// (Python `DOMNode.update_classes` / `DOMQuery` per node). Each
+    /// `(name, add)` pair adds `name` when `add` is true and removes it
+    /// otherwise; a name listed twice takes its last entry (mapping
+    /// semantics).
+    ///
+    /// The whole batch raises ONE restyle/relayout request, and none when no
+    /// matched node's class set changed (Python only calls
+    /// `update_node_styles` when the class set differs).
+    ///
+    /// ```ignore
+    /// app.query_mut("#panel")?.update_classes([("-active", true), ("-idle", false)]);
+    /// ```
+    pub fn update_classes<I, S>(self, classes: I) -> Self
+    where
+        I: IntoIterator<Item = (S, bool)>,
+        S: AsRef<str>,
+    {
+        let classes: Vec<(S, bool)> = classes.into_iter().collect();
+        let mut changed_nodes: Vec<NodeId> = Vec::new();
+        if let Some(tree) = self.app.widget_tree.as_mut() {
+            for &id in &self.nodes {
+                let batch = classes.iter().map(|(name, add)| (name.as_ref(), *add));
+                if tree.update_classes(id, batch) {
+                    changed_nodes.push(id);
+                }
+            }
+        }
+        self.absorb_class_change(changed_nodes)
+    }
+
     /// Shared invalidation for the class-mutation helpers above.
     ///
     /// Python parity: `DOMNode.add_class`/`remove_class`/`toggle_class` funnel
@@ -6308,6 +6339,41 @@ mod tests {
             app.pending_force_relayout,
             "set_classes that changes the class set must force a relayout"
         );
+    }
+
+    /// Python `DOMNode.update_classes` (8.2.4): one atomic batch, one style
+    /// update, and none when the class set is unchanged.
+    #[test]
+    fn query_update_classes_is_atomic_with_a_single_restyle() {
+        let (mut app, _parent) = app_with_root();
+        let node = app.query_one("#timers").unwrap();
+        app.query_mut("#timers").unwrap().add_class("old");
+        app.pending_force_relayout = false;
+        let _ = app.take_pending_query_refresh_nodes();
+
+        app.query_mut("#timers")
+            .unwrap()
+            .update_classes([("a", true), ("b", true), ("old", false)]);
+        {
+            let tree = app.widget_tree.as_ref().unwrap();
+            assert!(tree.has_class(node, "a") && tree.has_class(node, "b"));
+            assert!(!tree.has_class(node, "old"));
+        }
+        assert!(app.pending_force_relayout, "a real change must restyle");
+        let refreshed = app.take_pending_query_refresh_nodes();
+        assert_eq!(
+            refreshed.iter().filter(|&&id| id == node).count(),
+            1,
+            "the batch queues the node for ONE refresh, not one per class"
+        );
+
+        // Re-applying the same batch changes nothing: no restyle requested.
+        app.pending_force_relayout = false;
+        app.query_mut("#timers")
+            .unwrap()
+            .update_classes([("a", true), ("b", true), ("old", false)]);
+        assert!(!app.pending_force_relayout, "no-op batch must not restyle");
+        assert!(app.take_pending_query_refresh_nodes().is_empty());
     }
 
     #[test]

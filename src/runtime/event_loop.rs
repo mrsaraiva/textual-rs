@@ -9366,6 +9366,88 @@ mod tests {
         );
     }
 
+    /// Calls `ctx.update_classes(..)` (Python `update_classes`, 8.2.4) on
+    /// `Toggle`: add "a" and "b", remove "old", in one batch.
+    struct UpdateClassesProbeWidget;
+
+    impl Widget for UpdateClassesProbeWidget {
+        fn render(&self, _console: &Console, _options: &ConsoleOptions) -> Segments {
+            Segments::new()
+        }
+
+        fn style_type(&self) -> &'static str {
+            "UpdateClassesProbe"
+        }
+
+        fn on_event(&mut self, event: &Event, ctx: &mut crate::event::WidgetCtx) {
+            if let Event::Action(Action::Toggle) = event {
+                ctx.update_classes([("a", true), ("b", true), ("old", false)]);
+            }
+        }
+    }
+
+    #[test]
+    fn widget_ctx_update_classes_enqueues_one_atomic_command() {
+        let _ = take_runtime_reactive_entries();
+        let _ = crate::runtime::commands::take_widget_commands();
+
+        let mut tree = crate::widget_tree::WidgetTree::new();
+        let node = tree.set_root(Box::new(UpdateClassesProbeWidget));
+        let _ =
+            super::dispatch_event_to_target_tree(&mut tree, node, &Event::Action(Action::Toggle));
+
+        let commands = crate::runtime::commands::take_widget_commands();
+        assert_eq!(commands.len(), 1, "one command for the whole batch, not one per class");
+        match &commands[0] {
+            crate::runtime::commands::WidgetCommand::UpdateClasses { classes, .. } => {
+                assert_eq!(
+                    classes,
+                    &vec![
+                        ("a".to_string(), true),
+                        ("b".to_string(), true),
+                        ("old".to_string(), false),
+                    ]
+                );
+            }
+            _ => panic!("expected an UpdateClasses command"),
+        }
+    }
+
+    #[test]
+    fn widget_ctx_update_classes_applies_batch_with_single_invalidation() {
+        let _ = take_runtime_reactive_entries();
+        let _ = crate::runtime::commands::take_widget_commands();
+
+        let mut tree = crate::widget_tree::WidgetTree::new();
+        let node = tree.set_root(Box::new(UpdateClassesProbeWidget));
+        tree.add_class(node, "old");
+        let _ =
+            super::dispatch_event_to_target_tree(&mut tree, node, &Event::Action(Action::Toggle));
+
+        let mut app = test_app_with_tree(tree);
+        let mut pending = super::PendingInvalidation::default();
+        let mut root = StyleNode::new("Root");
+        app.run_event_loop_reactive_phase(&mut root, &mut pending);
+
+        {
+            let classes = &app.active_widget_tree().unwrap().get(node).unwrap().classes;
+            assert!(classes.contains("a") && classes.contains("b"));
+            assert!(!classes.contains("old"));
+        }
+        assert!(pending.flags.layout, "a real class change requests relayout");
+
+        // Same batch again: the class set is unchanged, so no invalidation.
+        if let Some(tree) = app.active_widget_tree_mut() {
+            let _ = super::dispatch_event_to_target_tree(tree, node, &Event::Action(Action::Toggle));
+        }
+        let mut pending = super::PendingInvalidation::default();
+        app.run_event_loop_reactive_phase(&mut root, &mut pending);
+        assert!(
+            !pending.flags.layout,
+            "a no-op update_classes batch must not request a restyle"
+        );
+    }
+
     /// Cycle cap: a self-re-enqueueing actor hits the global round budget; the
     /// flush terminates (this test completing proves no hang), fires exactly the
     /// budget's worth of rounds, and drains the residue so the queue is empty.
