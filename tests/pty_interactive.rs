@@ -55,12 +55,31 @@ mod example_bins;
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
 
-// Where the real Python Textual checkout + its venv interpreter live. The venv's
-// `python` is a symlink to the checkout's interpreter, which resolves textual
-// 8.x from `<checkout>/src`. We set PYTHONPATH explicitly so resolution does not
-// depend on the ambient shell environment (which can shadow it with ~/.local).
-const PY_BIN: &str = "/tmp/textual-venv/bin/python";
+// Where the real Python Textual checkout + its venv interpreter live. The venv is
+// created with pinned dependency versions by `tools/parity/setup-python-venv.sh`
+// (pins in `tools/parity/python-requirements.txt`); Python output depends on
+// them (e.g. Pygments' monokai palette, pytz for world_clock). We set PYTHONPATH
+// explicitly so textual resolves from `<checkout>/src` regardless of the ambient
+// shell environment (which can shadow it with ~/.local).
+// `TEXTUAL_PARITY_PYTHON` overrides the interpreter path.
+const DEFAULT_PY_BIN: &str = "/tmp/textual-venv/bin/python";
 const PY_CHECKOUT: &str = "/mnt/shares/Marcos/dev/mark/Proj/Libs/textual";
+
+/// The pinned venv interpreter. Panics with setup instructions if it is missing
+/// (the default lives on tmpfs and disappears on reboot).
+fn py_bin() -> PathBuf {
+    let bin = std::env::var_os("TEXTUAL_PARITY_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_PY_BIN));
+    assert!(
+        bin.exists(),
+        "Python parity interpreter not found at {}. Create the pinned venv with \
+         `tools/parity/setup-python-venv.sh` (see tools/parity/README.md), or point \
+         TEXTUAL_PARITY_PYTHON at an equivalent interpreter.",
+        bin.display()
+    );
+    bin
+}
 
 // ---------------------------------------------------------------------------
 // Cell grid model: glyph + fg + bg, captured from the vt100 emulator.
@@ -380,7 +399,7 @@ fn spawn(kind: &AppKind) -> RunningApp {
             (cmd, format!("rust:{name}"))
         }
         AppKind::Python(cat, stem) => {
-            let mut cmd = CommandBuilder::new(PY_BIN);
+            let mut cmd = CommandBuilder::new(py_bin());
             cmd.arg(python_app_path(cat, stem));
             // Make textual resolution independent of the ambient environment.
             cmd.env("PYTHONPATH", format!("{PY_CHECKOUT}/src"));

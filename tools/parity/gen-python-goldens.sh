@@ -5,10 +5,9 @@
 #
 # Requirements:
 #   - tmux
-#   - a Python interpreter with `textual` (and `httpx` for the dictionary case)
-#     installed, ideally from the local ../textual checkout:
-#       uv venv /tmp/textual-venv
-#       VIRTUAL_ENV=/tmp/textual-venv uv pip install -e ../textual httpx
+#   - the pinned Python venv with `textual` installed editable from the local
+#     ../textual checkout (and `httpx` for the dictionary case):
+#       tools/parity/setup-python-venv.sh
 #   - the Python Textual examples directory (default: ../textual/examples)
 #
 # Usage:
