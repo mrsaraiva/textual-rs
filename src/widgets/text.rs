@@ -2804,16 +2804,15 @@ impl crate::widgets::Focus for Markdown {
 
 impl crate::widgets::Interactive for Markdown {
     fn on_layout(&mut self, width: u16, _height: u16) {
-        if let Some(shared) = self.shared_markup.clone() {
-            if let Ok(current) = shared.read()
-                && *current != self.markup
-            {
-                let new_content = current.clone();
-                drop(current);
-                // No dispatch context during layout: the `Tick` flush applies it.
-                self.markup = new_content;
-                self.rebuild_blocks();
-            }
+        if let Some(shared) = self.shared_markup.clone()
+            && let Ok(current) = shared.read()
+            && *current != self.markup
+        {
+            let new_content = current.clone();
+            drop(current);
+            // No dispatch context during layout: the `Tick` flush applies it.
+            self.markup = new_content;
+            self.rebuild_blocks();
         }
         // Block heights are measured here, inside the layout pass, where CSS
         // resolves against the app stylesheet: everything on a width change,

@@ -7,6 +7,37 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `Markdown::append` and `MarkdownStream`
+
+Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and
+`MarkdownStream` (with the upstream "fix markdown append" change).
+
+- **`Markdown::append(&str)`** re-parses only the last two top-level blocks
+  plus the new text and splices just the changed trailing block widgets into
+  the arena tree (new `SpliceChildren` widget command). Earlier block nodes
+  keep their identity, and work stays linear in document size for bounded
+  blocks. Appending a document in fragments of any size (down to single
+  characters) renders the same as `set_markup` of the whole text. Python
+  re-parses only the last block, which renders a table row streamed mid-line
+  as a stray paragraph.
+- **`Markdown::source()`** returns the document source (Python `source`).
+- **`MarkdownStream`** (`Markdown::get_stream(handle)`) is a cheap-to-clone
+  `Send + Sync` handle for streaming fragments, for example LLM output from a
+  worker. Fragments written while a delivery is in flight are combined into a
+  single append, and `stop()` delivers the remainder. Write errors are
+  `MarkdownStreamError::{Stopped, AppNotRunning}`.
+- **Behavior change:** `append` and `set_markup` on a mounted `Markdown` now
+  land in the post-dispatch flush of the handler, `Handle::update` or
+  `WidgetCtx` query update that made them, not on the next tick. Block heights
+  are measured during layout (the only place CSS resolves against the app
+  stylesheet), so a `Markdown`'s `layout_height` reflects new content after
+  its next `on_layout`.
+- **`Handle::update`** now runs its closure with the handle's node as the
+  dispatch context, as a deferred `UpdateWidget` does, so widget code inside
+  it sees its own `node_id()`.
+- **`HelpPanel`** measures its help markdown at the panel width before
+  splitting its height.
+
 ### Changed: declared MSRV corrected to Rust 1.88
 
 `rust-version` said 1.85, but the crate already needed 1.88 (let-chains in
