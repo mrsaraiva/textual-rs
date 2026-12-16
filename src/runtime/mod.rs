@@ -21,6 +21,8 @@ mod tooltip_regression;
 mod hidden_focus_reset_regression;
 mod overlay_focus_regression;
 mod pointer_focus_regression;
+#[cfg(test)]
+mod screen_padding_click_regression;
 mod widget_ctx;
 mod helpers;
 mod layers;
