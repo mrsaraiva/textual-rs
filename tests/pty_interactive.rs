@@ -1860,24 +1860,31 @@ fn parity_checker04_board() {
 // --- guide/widgets: time/hover-dependent (structural parity) ----------------
 
 /// loading01: four DataTables each show a `loading` indicator until a worker
-/// (random 2-10s sleep) populates them. We sample DURING the loading window
-/// (~1.2s, before the 2s minimum sleep) and assert both apps render a loading
-/// indicator (structural — exact spinner frame is non-deterministic). Worker
-/// completion time is random so we do NOT compare the loaded end-state.
+/// (random 2-10s sleep) populates them. We poll DURING the loading window (at
+/// least 2s after mount) and assert both apps render a loading indicator
+/// (structural — exact spinner frame is non-deterministic). Worker completion
+/// time is random so we do NOT compare the loaded end-state.
 #[test]
 fn parity_loading01_indicator() {
     fn loading_shown(kind: &AppKind) -> bool {
         let app = spawn(kind);
-        // Do NOT settle() — the spinner animates so the screen never stabilises;
-        // sample at a fixed point inside the guaranteed loading window instead.
-        std::thread::sleep(Duration::from_millis(1200));
-        let g = app.capture();
+        // Do NOT settle() — the spinner animates so the screen never stabilises.
+        // Poll from spawn instead of sampling at a fixed delay: under full-suite
+        // load a cold start can exceed any fixed point, while polling every 50ms
+        // cannot miss the guaranteed >= 2s loading window after mount.
+        // The LoadingIndicator paints clusters of `●`/`·` dots.
+        let has_indicator = |g: &Grid| g.contains("●") || g.contains("·") || g.contains("⠿");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut g = app.capture();
+        while !has_indicator(&g) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            g = app.capture();
+        }
         let label = app.label.clone();
-        // The Textual LoadingIndicator paints clusters of `●`/`·` dots.
-        let shown = g.contains("●") || g.contains("·") || g.contains("⠿");
-        eprintln!("{label}: loading-indicator visible at t=1.2s = {shown}");
+        let shown = has_indicator(&g);
+        eprintln!("{label}: loading-indicator visible during loading window = {shown}");
         if !shown {
-            dump(&format!("{label} @1.2s"), &g);
+            dump(&format!("{label} after 15s"), &g);
         }
         app.shutdown();
         shown
@@ -1886,7 +1893,7 @@ fn parity_loading01_indicator() {
     let py = loading_shown(&AppKind::Python("guide/widgets", "loading01"));
     assert!(
         py,
-        "PRECONDITION: Python loading01 showed no loading indicator at t=1.2s."
+        "PRECONDITION: Python loading01 showed no loading indicator during its loading window."
     );
     assert!(
         rust == py,
@@ -2647,9 +2654,13 @@ fn parity_howto_render_compose() {
         // sleep flaked on cold starts (first isolated run misses the paint, warm
         // full-suite runs catch it); poll until the structural markers appear so
         // the check is robust to spawn timing without depending on run ordering.
+        // The deadline is generous because a cold Python start under full-suite
+        // load can exceed a couple of seconds; the loop exits as soon as both
+        // markers are present.
         let mut text = false;
         let mut bgs = 0;
-        for _ in 0..25 {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
             let g = app.capture();
             text = g.contains("Making a splash with Textual!");
