@@ -7,6 +7,28 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Changed: frame-time and key-to-frame latency improvements (PRs #29, #30)
+
+Contributed by Trey Aspelund. No behavior change: pty_parity 186/186, visual
+parity 87/87, and real-app interactive parity are unchanged.
+
+- **Key-to-frame latency:** binding actions and app custom actions no longer
+  wait up to a full idle tick (100 ms) before their effect is drawn. The live
+  loop polls for input without blocking while invalidation is pending
+  (`App::input_poll_timeout`).
+- **Off-screen culling:** a node whose rect lies wholly outside the clip skips
+  rendering its own content and keylines (its children are still visited), so a
+  scrolled `MarkdownViewer` renders only the visible blocks.
+- **Layout info only when layout may have changed:** the post-render
+  `apply_layout_info_to_tree` pass runs only after a layout pass or a
+  layout-affecting style change, not on repaint-only frames.
+- **`Markdown::on_layout`** re-measures only when the width changes.
+- **Stylesheet sharing:** `StyleSheet` rules sit behind a copy-on-write `Arc`,
+  and the merged default + app + screen stylesheet is memoized on the identity
+  of its inputs, replacing per-frame rule copies on six hot paths.
+- **Style cache probe:** the computed-style cache is checked against the live
+  selector/style stacks by reference; the key is only built on a miss.
+
 ## [1.1.0] - 2026-07-16
 
 The first minor release: full Python-parity depth plus a proven extension story,
