@@ -102,15 +102,16 @@ fn clicking_and_selecting_in_screen_padding_does_not_panic() {
         );
 
         // A press in the padding starts a screen selection (the Screen is a
-        // container); dragging over the non-selectable text selects nothing.
+        // container); dragging into the `Static` selects its text up to the
+        // pointer (end exclusive across widgets), as in Python.
         pilot.mouse_down(0, 1)?;
         pilot.move_to(6, 1)?;
         pilot.mouse_up(6, 1)?;
         let app = pilot.app_mut();
         assert_eq!(
-            app.action_copy_selected_text(),
-            None,
-            "a drag that starts on the screen padding selects nothing"
+            app.action_copy_selected_text().as_deref(),
+            Some("Click"),
+            "a drag from the screen padding into the text selects the text"
         );
 
         // Routing still works normally afterwards: a press on the button

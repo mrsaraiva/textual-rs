@@ -6,6 +6,7 @@ mod collapsible;
 mod command_palette;
 mod command_palette_screen;
 mod containers;
+mod content_selection;
 mod content_switcher;
 mod core;
 mod data_table;

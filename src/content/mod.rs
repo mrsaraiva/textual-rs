@@ -969,6 +969,68 @@ impl Content {
             .collect()
     }
 
+    /// Where each output line of [`wrap_and_format_marked`] comes from: the
+    /// logical (newline-delimited) line index and the byte range of that
+    /// line's plain text shown on the output line.
+    ///
+    /// This is the Rust form of the per-character `offset` metadata Python's
+    /// `_FormattedLine.to_strip` attaches for text selection: it maps a cell of
+    /// wrapped output back to a position in the source text. It follows the
+    /// same split / wrap / rstrip / truncate steps as `wrap_and_format_marked`,
+    /// so the two always produce the same number of lines.
+    ///
+    /// [`wrap_and_format_marked`]: Self::wrap_and_format_marked
+    pub(crate) fn wrapped_line_sources(
+        &self,
+        width: usize,
+        overflow: &str,
+        no_wrap: bool,
+        line_pad: usize,
+    ) -> Vec<WrappedLineSource> {
+        if width == 0 {
+            return Vec::new();
+        }
+        let fold = overflow == "fold";
+        let inner_width = width.saturating_sub(line_pad * 2);
+        let mut output = Vec::new();
+        for (row, line) in self.text.split('\n').enumerate() {
+            let ranges: Vec<(usize, usize)> = if no_wrap && fold {
+                let cut_width = inner_width.max(1);
+                let cell_length = rich_rs::cell_len(line);
+                let offsets: Vec<usize> = (cut_width..cell_length).step_by(cut_width).collect();
+                divide_ranges(line.len(), &offsets)
+            } else if no_wrap {
+                vec![(0, truncate_end(line, 0, line.len(), inner_width))]
+            } else {
+                let offsets = rich_rs::divide_line(line, inner_width.max(1), fold);
+                let ranges = divide_ranges(line.len(), &offsets);
+                let count = ranges.len();
+                ranges
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (start, end))| {
+                        let end = if index + 1 == count {
+                            end
+                        } else {
+                            start + line[start..end].trim_end().len()
+                        };
+                        (start, truncate_end(line, start, end, inner_width))
+                    })
+                    .collect()
+            };
+            for (start, end) in ranges {
+                output.push(WrappedLineSource {
+                    row,
+                    start,
+                    end,
+                    cell_length: rich_rs::cell_len(&line[start..end]) + line_pad * 2,
+                    line_pad,
+                });
+            }
+        }
+        output
+    }
+
     /// Like [`wrap_and_format`] but also returns, per output line, whether it is
     /// the **last** wrapped line of its logical (newline-delimited) paragraph.
     ///
@@ -1199,6 +1261,87 @@ impl Content {
         emit_rendered_segments(&resolved, base_style, &mut segs);
         segs
     }
+}
+
+/// One output line of [`Content::wrapped_line_sources`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WrappedLineSource {
+    /// Logical (newline-delimited) line index in the content.
+    pub row: usize,
+    /// Byte offset in the logical line's plain text where this output line starts.
+    pub start: usize,
+    /// Byte offset (exclusive) where the visible text of this output line ends.
+    pub end: usize,
+    /// Cell length of the output line, including `line_pad` on both sides.
+    pub cell_length: usize,
+    /// Content padding cells on each side.
+    pub line_pad: usize,
+}
+
+impl WrappedLineSource {
+    /// Cells before the first character for `align` at `width` (the left
+    /// alignment pad of `render_content_line_to_segments`, plus `line_pad`).
+    /// Justified lines are treated as left aligned.
+    pub(crate) fn text_x(&self, width: usize, align: crate::style::TextAlign) -> usize {
+        use crate::style::TextAlign;
+        let excess = width.saturating_sub(self.cell_length);
+        let pad_left = match align {
+            TextAlign::Center => excess / 2,
+            TextAlign::Right => excess,
+            TextAlign::Left | TextAlign::Justify => 0,
+        };
+        pad_left + self.line_pad
+    }
+
+    /// Byte offset in the logical line under cell `x` of this output line, for
+    /// text selection: cells before the text map to its start, cells past its
+    /// end map to its end (Python `get_widget_and_offset_at` end-of-line rule).
+    pub(crate) fn byte_at(
+        &self,
+        line: &str,
+        x: usize,
+        width: usize,
+        align: crate::style::TextAlign,
+    ) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+        let Some(target) = x.checked_sub(self.text_x(width, align)) else {
+            return self.start;
+        };
+        let mut cells = 0usize;
+        for (offset, grapheme) in line[self.start..self.end].grapheme_indices(true) {
+            if cells >= target {
+                return self.start + offset;
+            }
+            cells += rich_rs::cell_len(grapheme);
+        }
+        self.end
+    }
+}
+
+/// `[0, *offsets, len]` as consecutive `(start, end)` ranges (Python
+/// `divide`), with offsets clamped to `len`.
+fn divide_ranges(len: usize, offsets: &[usize]) -> Vec<(usize, usize)> {
+    let mut cuts: Vec<usize> = offsets.iter().map(|&offset| offset.min(len)).collect();
+    cuts.sort_unstable();
+    std::iter::once(0)
+        .chain(cuts)
+        .chain(std::iter::once(len))
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .collect()
+}
+
+/// End byte of `line[start..end]` truncated to `max_width` cells.
+fn truncate_end(line: &str, start: usize, end: usize, max_width: usize) -> usize {
+    let mut cells = 0usize;
+    for (offset, ch) in line[start..end].char_indices() {
+        cells += rich_rs::cell_len(ch.encode_utf8(&mut [0; 4]));
+        if cells > max_width {
+            return start + offset;
+        }
+    }
+    end
 }
 
 // ---------------------------------------------------------------------------

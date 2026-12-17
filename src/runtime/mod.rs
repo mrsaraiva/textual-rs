@@ -25,6 +25,8 @@ mod pointer_focus_regression;
 mod screen_padding_click_regression;
 #[cfg(test)]
 mod selection_regression;
+#[cfg(test)]
+mod text_widget_selection_regression;
 mod widget_ctx;
 mod helpers;
 mod layers;

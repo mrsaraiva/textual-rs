@@ -7,6 +7,24 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `Static` and `Label` take part in text selection (Python parity)
+
+As in Python (`ALLOW_SELECT` is `True` for `Static` / `Label`, and their
+`Content` visual provides `get_selection`), a drag over `Static` and `Label`
+now selects their text, across widgets, and `App::get_selected_text()`
+returns it.
+
+- A cell maps back to the source text through the same word wrap and
+  alignment the widget rendered with, so selecting over wrapped rows extracts
+  the logical text (markup stripped). Python attaches per-character `offset`
+  metadata for this; Rust records the render width and alignment and
+  re-derives the wrap (`Content::wrapped_line_sources`).
+- The selection is highlighted with the screen's `screen--selection` component
+  style, applied to each logical line before wrapping as Python's
+  `_wrap_and_format` does. Rendering without a selection is unchanged.
+- `Static` with rich `Text` content is selectable without wrap mapping;
+  arbitrary renderables have no text positions and select as containers.
+
 ### Added: `TextSelected` message (Python 6.11.0, PR #6290)
 
 The screen posts `crate::message::TextSelected` on the message bus after a

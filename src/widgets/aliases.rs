@@ -41,7 +41,7 @@ enum StaticContent {
 /// Mirrors Python Textual's `Static` widget.  Compose with plain text or use
 /// [`Static::update()`] / [`Static::update_rich()`] to change content at
 /// runtime, matching Python's `Static.update(content)` API.
-#[widget(Interactive, Layout, StyleIdentity)]
+#[widget(Interactive, Layout, Selectable, StyleIdentity)]
 pub struct Static {
     text: String,
     markup: bool,
@@ -63,6 +63,8 @@ pub struct Static {
     css_id_cache: Option<String>,
     /// CSS classes cache preserved across `take_node_seed()` (same rationale).
     classes_cache: Vec<String>,
+    /// Screen text selection in this widget (Python `Widget.text_selection`).
+    text_selection: super::content_selection::ContentSelection,
 }
 
 impl Static {
@@ -81,6 +83,30 @@ impl Static {
             seed: NodeSeed::default(),
             css_id_cache: None,
             classes_cache: Vec::new(),
+            text_selection: Default::default(),
+        }
+    }
+
+    /// The visual as `Content`, for the `Plain` and `Content` variants (the
+    /// ones rendered through `Content::render_strips`).
+    fn as_content(&self) -> Option<crate::content::Content> {
+        match &self.content {
+            StaticContent::Plain if self.markup => {
+                Some(crate::content::Content::from_markup(&self.text))
+            }
+            StaticContent::Plain => Some(crate::content::Content::from_text(&self.text)),
+            StaticContent::Content(content) => Some(content.clone()),
+            StaticContent::Rich(_) | StaticContent::Renderable(_) => None,
+        }
+    }
+
+    /// Plain text of the visual, when it is text (Python `get_selection`
+    /// only reads `Text` / `Content` visuals).
+    fn selectable_plain(&self) -> Option<String> {
+        match &self.content {
+            StaticContent::Rich(text) => Some(text.plain_text().to_string()),
+            StaticContent::Renderable(_) => None,
+            _ => self.as_content().map(|content| content.plain().to_string()),
         }
     }
 
@@ -336,6 +362,11 @@ impl Static {
                 .unwrap_or_default()
         };
 
+        // Screen text selection highlight (Python `_wrap_and_format`); a no-op
+        // without a selection.
+        let content = self.text_selection.highlight(self, content, effective_bg);
+        self.text_selection.record_render(width, text_align);
+
         let strips = content.render_strips(
             width,
             None,
@@ -540,6 +571,56 @@ impl crate::widgets::Layout for Static {
     }
 }
 
+/// Python `Static` is selectable (`ALLOW_SELECT` is `True`): text visuals
+/// (`Content`, rich `Text`) provide `get_selection` and the highlight; other
+/// renderables have no text positions, so a drag over them selects as a
+/// container.
+impl crate::widgets::Selectable for Static {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_at(&self, x: u16, y: u16) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        match &self.content {
+            StaticContent::Rich(text) => {
+                crate::selection::anchor_in_text(text.plain_text(), usize::from(x), usize::from(y))
+            }
+            StaticContent::Renderable(_) => None,
+            _ => {
+                let content = self.as_content()?;
+                self.text_selection
+                    .offset_at(&content, self.layout_width, x, y)
+            }
+        }
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        self.selectable_plain()
+            .map(|plain| super::content_selection::ContentSelection::all_range(&plain))
+    }
+
+    fn update_selection(
+        &mut self,
+        from: crate::widgets::WidgetSelectionAnchor,
+        to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        self.text_selection.update(from, to)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.text_selection.clear()
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.text_selection.extract(&self.selectable_plain()?)
+    }
+}
+
 impl crate::widgets::StyleIdentity for Static {
     fn style_id(&self) -> Option<&str> {
         // Pre-mount: seed has the id. Post-mount: seed is empty, use the cache.
@@ -596,7 +677,13 @@ impl crate::widgets::Render for Static {
                 // Treat it like markup output for link styling/resolution purposes.
                 self.render_content(content, options, true)
             }
-            StaticContent::Rich(text) => text.render(console, options),
+            StaticContent::Rich(text) => {
+                let surface = super::content_selection::current_surface();
+                match self.text_selection.highlight_text(self, text, surface) {
+                    Some(highlighted) => highlighted.render(console, options),
+                    None => text.render(console, options),
+                }
+            }
             StaticContent::Renderable(renderable) => renderable.render(console, options),
         }
     }

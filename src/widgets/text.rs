@@ -54,7 +54,7 @@ impl LabelVariant {
 }
 
 #[derive(Debug, Clone)]
-#[widget(Interactive, Layout, StyleIdentity)]
+#[widget(Interactive, Layout, Selectable, StyleIdentity)]
 pub struct Label {
     text: String,
     wrap: bool,
@@ -74,6 +74,8 @@ pub struct Label {
     /// border/padding rows (breaking `align: center middle`). Mirrors `Static`.
     css_id_cache: Option<String>,
     classes_cache: Vec<String>,
+    /// Screen text selection in this label (Python `Widget.text_selection`).
+    text_selection: super::content_selection::ContentSelection,
 }
 
 impl Label {
@@ -100,6 +102,7 @@ impl Label {
             seed,
             css_id_cache: None,
             classes_cache: Vec::new(),
+            text_selection: Default::default(),
         }
     }
 
@@ -198,6 +201,16 @@ impl Label {
         &mut self.seed
     }
 
+    /// The label text as `Content` (markup parsed unless disabled), the
+    /// visual both rendering and selection work from.
+    fn content(&self) -> crate::content::Content {
+        if self.markup {
+            crate::content::Content::from_markup(&self.text)
+        } else {
+            crate::content::Content::from_text(&self.text)
+        }
+    }
+
     fn intrinsic_height(&self) -> usize {
         // Route through the shared word-wrap line counter so the trailing-blank
         // semantics match Python: `Content.split(allow_blank=True)` keeps a final
@@ -238,6 +251,46 @@ impl crate::widgets::Interactive for Label {
         if width > 1 {
             self.layout_width = usize::from(width);
         }
+    }
+}
+
+/// Python `Label` (a `Static`) is selectable: `ALLOW_SELECT` is `True` and its
+/// `Content` visual provides `get_selection` and the highlight.
+impl crate::widgets::Selectable for Label {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_at(&self, x: u16, y: u16) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        self.text_selection
+            .offset_at(&self.content(), self.layout_width, x, y)
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        Some(super::content_selection::ContentSelection::all_range(
+            self.content().plain(),
+        ))
+    }
+
+    fn update_selection(
+        &mut self,
+        from: crate::widgets::WidgetSelectionAnchor,
+        to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        self.text_selection.update(from, to)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.text_selection.clear()
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.text_selection.extract(self.content().plain())
     }
 }
 
@@ -362,11 +415,7 @@ impl crate::widgets::Render for Label {
         render_style.bg = Some(effective_bg);
 
         // Build Content from the label text.
-        let mut content = if self.markup {
-            crate::content::Content::from_markup(&self.text)
-        } else {
-            crate::content::Content::from_text(&self.text)
-        };
+        let mut content = self.content();
 
         // Apply link-* CSS styling to `[@click=...]` spans.
         //
@@ -393,6 +442,11 @@ impl crate::widgets::Render for Label {
                 }
             }
         }
+
+        // Screen text selection highlight (Python `_wrap_and_format`); a no-op
+        // without a selection.
+        let content = self.text_selection.highlight(self, content, effective_bg);
+        self.text_selection.record_render(width, text_align);
 
         // Resolve theme tokens in span styles using parse_tag_style, which calls
         // parse_color_like internally and handles $primary/$surface etc.
