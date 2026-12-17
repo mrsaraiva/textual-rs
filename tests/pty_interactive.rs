@@ -55,6 +55,16 @@ mod example_bins;
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
 
+/// `RunningApp::settle` polling period.
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+/// Plain text must be unchanged this long before an app counts as painted.
+const SETTLE_TEXT_WINDOW: Duration = Duration::from_millis(1000);
+/// Every cell (glyph + colours) must be unchanged this long as well. Shorter
+/// than Textual's 0.5 s cursor blink so a blinking Input still settles.
+const SETTLE_CELL_WINDOW: Duration = Duration::from_millis(350);
+/// Accept text-only stability after this long (colours that never hold still).
+const SETTLE_TEXT_ONLY_WINDOW: Duration = Duration::from_millis(2000);
+
 // Where the real Python Textual checkout + its venv interpreter live. The venv is
 // created with pinned dependency versions by `tools/parity/setup-python-venv.sh`
 // (pins in `tools/parity/python-requirements.txt`); Python output depends on
@@ -129,7 +139,7 @@ impl Col {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct GCell {
     ch: char,
     fg: Col,
@@ -321,25 +331,53 @@ impl RunningApp {
         self.writer.flush().expect("flush pty");
     }
 
-    /// Wait until the plain-text screen is non-empty and unchanged for a few
-    /// consecutive polls, or until timeout (best-effort; never panics so a slow
-    /// side cannot abort the run before we capture/diff it).
+    /// Wait until the screen has finished painting, or until `timeout`
+    /// (best-effort; never panics so a slow side cannot abort the run before we
+    /// capture/diff it).
+    ///
+    /// "Finished" means the screen is non-empty and:
+    /// - its plain text has been unchanged for [`SETTLE_TEXT_WINDOW`], long
+    ///   enough to ride out the paint gaps a heavily loaded machine inserts
+    ///   between a first partial frame and the rest (the old 320 ms window
+    ///   captured apps mid-paint under load), and
+    /// - every cell (glyph, fg and bg) has been unchanged for
+    ///   [`SETTLE_CELL_WINDOW`], so colour-only follow-up paints (initial focus
+    ///   styling, a late theme or hover repaint) are not captured half done.
+    ///
+    /// The cell window is shorter than Textual's 0.5 s cursor blink, so a
+    /// blinking Input still settles between blinks. A screen whose colours never
+    /// hold still (a colour animation) is accepted once its text has been
+    /// stable for [`SETTLE_TEXT_ONLY_WINDOW`], so it costs a bounded wait rather
+    /// than the whole timeout.
     fn settle(&self, timeout: Duration) {
         let start = Instant::now();
-        let mut prev = String::new();
-        let mut stable = 0;
+        let mut prev_text = String::new();
+        let mut prev_cells: Vec<Vec<GCell>> = Vec::new();
+        let mut text_since = Instant::now();
+        let mut cells_since = Instant::now();
         while start.elapsed() < timeout {
-            std::thread::sleep(Duration::from_millis(80));
-            let cur = self.capture().text();
-            if !cur.trim().is_empty() && cur == prev {
-                stable += 1;
-                if stable >= 4 {
-                    return;
-                }
-            } else {
-                stable = 0;
+            std::thread::sleep(SETTLE_POLL);
+            let grid = self.capture();
+            let text = grid.text();
+            let now = Instant::now();
+            if text != prev_text {
+                text_since = now;
+                prev_text = text;
             }
-            prev = cur;
+            if grid.cells != prev_cells {
+                cells_since = now;
+                prev_cells = grid.cells;
+            }
+            if prev_text.trim().is_empty() {
+                continue;
+            }
+            let text_stable = now.duration_since(text_since);
+            let cells_stable = now.duration_since(cells_since);
+            if text_stable >= SETTLE_TEXT_WINDOW
+                && (cells_stable >= SETTLE_CELL_WINDOW || text_stable >= SETTLE_TEXT_ONLY_WINDOW)
+            {
+                return;
+            }
         }
     }
 

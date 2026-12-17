@@ -136,10 +136,11 @@ Added during the 1.2 upstream sync (2026-12-16):
   crossterm release that parses associated text; a crossterm bump alone does not help today.
 - **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
   table-of-contents update when appended headings change (Python does).
-- **`pty_interactive` load flakiness:** the shared stable-frame wait gives up after 320 ms of
-  unchanged text, so under heavy machine load an app can be captured mid-paint (1 to 4 cases
-  per full run, all pass alone). Fix in the one shared helper (longer window or colour-aware
-  stability), not per test.
+- **`pty_interactive` at extreme load (load average 60+):** the shared startup settle is now
+  load tolerant (1 s text window plus a colour-aware cell window). What remains is the
+  per-test fixed sleep before the final capture (`Step::Wait` plus `final_settle_ms`): at load
+  60 to 70 an app can still be mid-paint after it (seen once each for `widgets03`, `screen01`
+  and `screen02`, which pass alone). Clean at load 15 to 30.
 
 ## Interactive divergence classes (the 4 `pty_interactive` `#[ignore]`s)
 
