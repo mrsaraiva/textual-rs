@@ -88,6 +88,27 @@ OptionList key identity, TextArea undo batching, keymap subsystem, wrapped-line
 navigation. Cross-screen access is already designed. Everything in W2, W4, and the
 W1 style/timer seam goes direct to implementation.
 
+### 1.2.0 = Python Textual 8.2.8 upstream sync (shipped 2026-12-17)
+
+Audit of the Python 7.0 to 8.2.8 changelog against the 1.1.0 baseline
+(`182277f69`), synced to upstream `f69e7d783`. All items done and parity-gated:
+
+- [x] `Markdown::append` / `MarkdownStream` and table-of-contents updates.
+- [x] Native-ANSI theme mode, `Color.ansi`, truecolor `ansi_*` through the
+  terminal theme, `NO_COLOR`, theme text-style variables.
+- [x] App signals, per-mode screen stacks, `push_screen_to_mode`.
+- [x] Screen-level text selection, auto-scroll, `TextSelected`, `ALLOW_SELECT`,
+  selectable `Static` / `Label` / `Markdown`.
+- [x] TextArea `super+z/y`, `super+backspace`, `ctrl+u`; HelpPanel ancestor help;
+  `update_classes`; `Screen::compose_children`.
+- [x] Kitty keyboard protocol controls (`TEXTUAL_DISABLE_KITTY_KEY`,
+  `TEXTUAL_KEYBOARD_PROTOCOL=all`).
+- [x] Per-app `call_from_thread` bridge and per-thread active theme.
+
+Pending: kitty "report all keys" by default needs CSI-u associated-text
+parsing that crossterm lacks (see `KNOWN_GAPS.md`). Next sync diffs upstream
+from `f69e7d783`.
+
 ---
 
 ## Phase 0: Project scaffolding

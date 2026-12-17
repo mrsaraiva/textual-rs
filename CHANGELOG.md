@@ -7,6 +7,46 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+Upstream sync with Python Textual 8.2.8 (`f69e7d783`). Every item from the
+7.0 to 8.2.8 changelog audit is ported, parity-gated (visual 87/87, pty_parity
+186/186, live-Python pty_interactive) and backed by regression tests:
+
+- **Streaming Markdown:** `Markdown::append` and `MarkdownStream`, plus
+  table-of-contents updates when headings change.
+- **Signals and modes:** app-level signals (theme, mode and screen changes),
+  per-mode screen stacks and `push_screen_to_mode`.
+- **Text selection:** the screen-level selection model, drags across several
+  widgets, auto-scroll while selecting, the `TextSelected` message,
+  `ALLOW_SELECT` switches, and selectable `Static`, `Label` and `Markdown`.
+- **Color and themes:** native-ANSI theme mode, colors that keep their ANSI
+  identity (`Color.ansi`), `ansi_*` colors mapped through the terminal theme in
+  truecolor, `NO_COLOR`, and theme text-style variables.
+- **Keys and widgets:** kitty keyboard protocol controls, TextArea `super+z`,
+  `super+y`, `super+backspace` and Python's `ctrl+u`, HelpPanel ancestor help,
+  `update_classes`, and `Screen::compose_children`.
+- **Runtime:** each app has its own `call_from_thread` bridge and its own active
+  theme, so several apps in one process no longer share UI-thread state.
+- **Performance:** frame-time and key-to-frame latency improvements, and
+  rich-rs 1.4.0.
+
+This release bundles a coordinated `textual-macros` 1.2.0 bump (the `Selectable`
+delegation gained `selection_ending`). Breaking or behavior-changing items:
+
+- `crate::style::Color` has a new `ansi` field, so struct literals must set it
+  (constructors are unchanged).
+- TextArea `ctrl+u` now deletes to the start of the line as in Python, joining
+  with the previous line at column 0.
+- The truecolor Markdown heading defaults follow Python: h4 is bold underline,
+  h5 and h6 are bold.
+- `ansi_default` is opaque and, in truecolor, renders as the terminal theme's
+  default color.
+- Text selection works across widgets, and containers allow selection.
+
+The declared MSRV is Rust 1.88. The one remaining upstream gap (kitty "report
+all keys" stays opt-in) is documented in `KNOWN_GAPS.md`.
+
 ### Fixed: `Markdown` posts table-of-contents updates
 
 - A standalone `Markdown` now posts `MarkdownTableOfContentsUpdated` (Python

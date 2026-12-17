@@ -28,7 +28,7 @@ terminals. **Minimum Supported Rust Version: 1.88** (Rust 2024 edition). Built o
 
 ```toml
 [dependencies]
-textual = "1.1"
+textual = "1.2"
 ```
 
 ## A complete app
