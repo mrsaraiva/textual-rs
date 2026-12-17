@@ -7,6 +7,15 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: text selection in widgets with `content-align`
+
+A drag over a widget whose content is moved by `content-align` (for example
+a centered `Static`, or the Markdown `h1`) selected the wrong characters,
+because pointer positions were mapped as if the text sat at the top left of
+the content box. The runtime now records the block offset that
+`content-align` applies at render time and maps pointer positions through
+it, as Python does by reading offsets from the aligned strip.
+
 ### Added: App and Screen `ALLOW_SELECT` switches
 
 Python gates text selection on `widget.allow_select and

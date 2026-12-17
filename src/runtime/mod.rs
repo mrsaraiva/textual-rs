@@ -3219,6 +3219,7 @@ impl App {
         // A rebuilt tree reissues NodeIds from scratch; surfaces captured for a
         // previous tree's like-numbered nodes must not leak into this one.
         render::clear_frozen_ancestor_bg_cache();
+        crate::widgets::clear_content_align_offsets();
         let mut tree = WidgetTree::new();
 
         // Mount a synthetic root node that mirrors the real root widget.

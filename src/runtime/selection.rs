@@ -729,7 +729,11 @@ impl App {
             x = content.width - 1;
             y = content.height - 1;
         }
-        let (x, y) = (x.max(0), y.max(0));
+        // Map through `content-align`: the widget rendered its text at the
+        // top-left of the block the runtime then aligned in the content box.
+        let (align_x, align_y) = crate::widgets::content_align_offset(widget);
+        let x = (x - i32::try_from(align_x).unwrap_or(i32::MAX)).max(0);
+        let y = (y - i32::try_from(align_y).unwrap_or(i32::MAX)).max(0);
         let offset = tree.get(widget).and_then(|node| {
             node.widget.selection_at(
                 x.min(i32::from(u16::MAX)) as u16,

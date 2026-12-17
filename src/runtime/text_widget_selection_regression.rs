@@ -254,3 +254,30 @@ fn pushed_screen_allow_select_switch() {
         .unwrap();
     }
 }
+
+struct CenteredStaticApp;
+
+impl TextualApp for CenteredStaticApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new().with_child(Static::new("Centered text").id("centered"))
+    }
+
+    fn configure(&mut self, app: &mut App) -> crate::Result<()> {
+        app.load_stylesheet("#centered { content-align: center middle; width: 30; height: 3; }");
+        Ok(())
+    }
+}
+
+/// `content-align` moves the rendered block inside the content box; pointer
+/// positions map back through that offset (Python probe: "Centered text" at
+/// (8, 1), a drag from (10, 1) to (14, 1) selects "ntere").
+#[test]
+fn drag_over_content_aligned_static_maps_through_the_alignment() {
+    crate::run_test_sized(CenteredStaticApp, 30, 8, |pilot| {
+        pilot.mouse_down(10, 1)?;
+        pilot.mouse_up(14, 1)?;
+        assert_eq!(selected(pilot.app()).as_deref(), Some("ntere"));
+        Ok(())
+    })
+    .unwrap();
+}
