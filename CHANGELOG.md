@@ -7,6 +7,19 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: `Markdown` posts table-of-contents updates
+
+- A standalone `Markdown` now posts `MarkdownTableOfContentsUpdated` (Python
+  `Markdown.TableOfContentsUpdated`) from the flush that applies its change:
+  on every `set_markup` (Python `update`), and on an `append` (or
+  `MarkdownStream` delivery) only when the heading list changes. Several
+  appends in one dispatch post at most one update. A `MarkdownViewer`
+  receives the update when its document is appended to.
+- The heading list is kept incrementally: an append re-scans only the
+  re-parsed tail, so streaming stays linear in the tail size.
+- **`Markdown::table_of_contents()`** returns `(level, title, block_id)`
+  entries (Python `table_of_contents`).
+
 ### Added: per-mode screen stacks, `push_screen_to_mode`, mode/screen signals
 
 Ports Python Textual 8.0.0 (PR #6362): `push_screen(mode=...)`, dismissing

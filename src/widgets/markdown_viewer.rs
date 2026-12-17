@@ -802,20 +802,33 @@ fn heading_margins(level: usize) -> (usize, usize) {
 }
 
 pub(crate) fn parse_markdown_heading_lines(content: &str) -> Vec<(usize, String, String, usize)> {
-    let mut out = Vec::new();
+    let headings = parse_markdown_headings_with_lines(content);
+    let ids = heading_block_ids(headings.iter().map(|(_, title, _)| title.as_str()));
+    headings
+        .into_iter()
+        .zip(ids)
+        .map(|((marker_len, title, line_idx), block_id)| (marker_len, title, block_id, line_idx))
+        .collect()
+}
+
+/// Stable block ids for a document's heading titles, in document order: the
+/// title's slug, with `-1`, `-2`, ... appended to repeated slugs.
+pub(crate) fn heading_block_ids<'a>(titles: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
-    for (marker_len, title, line_idx) in parse_markdown_headings_with_lines(content) {
-        let base = slugify_heading(&title);
-        let seen = slug_counts.entry(base.clone()).or_insert(0);
-        let block_id = if *seen == 0 {
-            base
-        } else {
-            format!("{base}-{}", *seen)
-        };
-        *seen += 1;
-        out.push((marker_len, title, block_id, line_idx));
-    }
-    out
+    titles
+        .into_iter()
+        .map(|title| {
+            let base = slugify_heading(title);
+            let seen = slug_counts.entry(base.clone()).or_insert(0);
+            let block_id = if *seen == 0 {
+                base
+            } else {
+                format!("{base}-{}", *seen)
+            };
+            *seen += 1;
+            block_id
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

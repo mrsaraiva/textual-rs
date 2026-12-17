@@ -360,3 +360,127 @@ fn markdown_in_auto_height_container_has_content_height_on_first_frame() {
     })
     .expect("headless run");
 }
+
+// ---------------------------------------------------------------------------
+// Table-of-contents updates (Python `Markdown.TableOfContentsUpdated`).
+// ---------------------------------------------------------------------------
+
+type TocLog = Arc<Mutex<Vec<Vec<(usize, String, String)>>>>;
+
+/// A Markdown app recording every `MarkdownTableOfContentsUpdated` that
+/// bubbles to the app.
+struct TocApp {
+    initial: &'static str,
+    log: TocLog,
+}
+
+impl TextualApp for TocApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new().with_child(Markdown::new(self.initial))
+    }
+
+    fn on_message(&mut self, message: &MessageEvent, _ctx: &mut WidgetCtx) {
+        if let Some(update) =
+            message.downcast_ref::<textual::message::MarkdownTableOfContentsUpdated>()
+        {
+            self.log.lock().unwrap().push(update.headings.clone());
+        }
+    }
+}
+
+fn toc_entry(level: usize, title: &str, id: &str) -> (usize, String, String) {
+    (level, title.to_string(), id.to_string())
+}
+
+fn take_toc(log: &TocLog) -> Vec<Vec<(usize, String, String)>> {
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+/// Python `Markdown.append` posts `TableOfContentsUpdated` when the appended
+/// blocks add a heading. An append that adds a heading posts exactly one
+/// update carrying the whole table of contents; plain text posts none.
+#[test]
+fn append_posts_table_of_contents_update_only_when_headings_change() {
+    let _serial = serial();
+    let log: TocLog = Arc::default();
+    let app = TocApp {
+        initial: "# Title\n\nIntro text.\n",
+        log: Arc::clone(&log),
+    };
+    textual::run_test_sized(app, WIDTH, HEIGHT, |pilot| {
+        pilot.pause()?;
+        take_toc(&log);
+
+        append(pilot, "\nMore plain text.\n");
+        pilot.pause()?;
+        assert!(take_toc(&log).is_empty(), "plain text leaves the TOC as is");
+
+        append(pilot, "\n## Section\n\nBody.\n");
+        pilot.pause()?;
+        assert_eq!(
+            take_toc(&log),
+            vec![vec![
+                toc_entry(1, "Title", "title"),
+                toc_entry(2, "Section", "section"),
+            ]],
+            "one update with the whole table of contents"
+        );
+
+        // Two fragments in one dispatch: still a single update.
+        let handle = markdown(pilot);
+        handle
+            .update(pilot.app_mut(), |md, _| {
+                md.append("\n## Section\n");
+                md.append("\nMore.\n");
+            })
+            .expect("append");
+        pilot.pause()?;
+        assert_eq!(
+            take_toc(&log),
+            vec![vec![
+                toc_entry(1, "Title", "title"),
+                toc_entry(2, "Section", "section"),
+                toc_entry(2, "Section", "section-1"),
+            ]]
+        );
+
+        // A fragment that turns the last paragraph into a setext heading
+        // changes the headings too.
+        append(pilot, "\nClosing\n");
+        pilot.pause()?;
+        assert!(take_toc(&log).is_empty());
+        append(pilot, "=======\n");
+        pilot.pause()?;
+        let updates = take_toc(&log);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].last(), Some(&toc_entry(1, "Closing", "closing")));
+        Ok(())
+    })
+    .expect("headless run");
+}
+
+/// Python `Markdown.update` always posts `TableOfContentsUpdated`.
+#[test]
+fn set_markup_posts_table_of_contents_update() {
+    let _serial = serial();
+    let log: TocLog = Arc::default();
+    let app = TocApp {
+        initial: "",
+        log: Arc::clone(&log),
+    };
+    textual::run_test_sized(app, WIDTH, HEIGHT, |pilot| {
+        pilot.pause()?;
+        take_toc(&log);
+        let handle = markdown(pilot);
+        handle
+            .update(pilot.app_mut(), |md, _| md.set_markup("# One\n\n## Two\n"))
+            .expect("set_markup");
+        pilot.pause()?;
+        assert_eq!(
+            take_toc(&log),
+            vec![vec![toc_entry(1, "One", "one"), toc_entry(2, "Two", "two")]]
+        );
+        Ok(())
+    })
+    .expect("headless run");
+}

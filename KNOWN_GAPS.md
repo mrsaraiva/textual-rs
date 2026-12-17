@@ -126,8 +126,6 @@ Added during the 1.2 upstream sync (2026-12-16):
   rich-renderable indexed colors and `dim` reach the terminal natively, but CSS/theme `ansi_*`
   names (and `ansi_default`) still resolve to RGB. Needs ANSI-preserving colors in
   `style::Color`. `NO_COLOR` -> `NoColor`/`Monochrome` selection is also not ported.
-- **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
-  table-of-contents update when appended headings change (Python does).
 - **Parallel lib tests are flaky:** `cargo test --lib` with default threads fails 2 to 9
   `runtime::` tests at random (shared process-wide UI-thread registration; off-UI-thread debug
   assert in `commands.rs`). CI and the docs run `--test-threads=1`, which is clean. Folds into

@@ -165,7 +165,7 @@ Deliverable: ~~compose a view with multiple widgets and update state to trigger 
 | Done | String action system | `ActionDecl` + `ActionHandler` trait + `parse_action()` parser + `APP_ACTIONS` built-in declarations + `resolve_action()` namespace resolution (bubble from focused to root). |
 | Done | CSS display/visibility/overflow | `display: none` hides from render+layout, `visibility: hidden` hides from render but preserves layout, `overflow` controls ScrollView scrollbar behavior. |
 | Done | Message envelope + dispatch | `MessageEnvelope` with `stop()`, `prevent_default()`, `can_replace()` propagation control. Envelope-based bubble dispatch (sender→root) with stop semantics. Message queue coalescing deduplicates rapid-fire replaceable messages. |
-| Done | Signal system | `Signal<T>` lightweight typed pub/sub with subscribe/emit/unsubscribe. Function pointer handlers for Send+Sync safety. |
+| Done | Signal system | `Signal<T>` lightweight typed pub/sub: immediate `fn` handlers (`subscribe`) and deferred widget handlers (`subscribe_widget`, delivered through `UpdateWidget`). App-level `theme_changed`, `app_suspend`/`app_resume`, `mode_change`, `screen_change` signals; widgets subscribe via `WidgetCtx::subscribe_app_signal`. |
 | Done | CSS layer property | `layer: <name>` + `layers: <name1> <name2>` for z-ordering in render pipeline. Layers inherited, unknown names default bucket. |
 | Done | :focus-within pseudo-class | Matches when element or any descendant has focus. Thread-local focus-within set populated before style resolution. |
 | Done | Per-property !important | `ImportanceBitset(u64)` tracks importance per CSS property. Importance-aware cascade: `!important` wins over normal regardless of specificity. Parser detects `!important` per-declaration. |
@@ -176,7 +176,7 @@ Deliverable: ~~compose a view with multiple widgets and update state to trigger 
 | Done | Worker system | `WorkerId`, `WorkerState`, `CancellationToken`, `WorkerRegistry` with register/cancel/exclusive/cleanup. `EventCtx::request_worker()` / `request_exclusive_worker()`. |
 | Done | CSS parser: align/offset | `text-align`, `content-align`, `content-align-horizontal/vertical`, `align`, `align-horizontal/vertical`, `offset`, `offset-x/y` all parsed and applied. |
 | Done | Widget polish batch 2 | Digits CSS text-align integration, ProgressBar gradient, Select allow_blank mode. |
-| Done | Screen system | `Screen` trait + `ScreenStack` + push/pop with lifecycle hooks (mount/suspend/resume/unmount). `ScreenResult` for return values. Per-screen WidgetTree + CSS. |
+| Done | Screen system | `Screen` trait + `ScreenStack` + push/pop with lifecycle hooks (mount/suspend/resume/unmount). `ScreenResult` for return values. Per-screen WidgetTree + CSS. Per-mode screen stacks (Python `_screen_stacks`), `push_screen_to_mode`, `dismiss_screen_on` for non-active screens, `get_screen_stack`. Gap: `App.suspend()` context manager (inline mode). |
 | Done | Worker runtime wiring | `WorkerRegistry` in event loop, `WorkerStateChanged` message delivery, exclusive mode, cleanup. |
 | Done | BINDINGS migration | 11 widgets (Button, Input, Checkbox, ListView, Tabs, Tree, DataTable, Select, TextArea, CommandPalette, ScrollView) implement `bindings()` + `execute_action()`. |
 | Done | Constrain CSS property | `constrain: none/inside/inflect` for overlay/tooltip positioning. Tooltip viewport clamping. Default tooltip CSS. |
@@ -320,7 +320,7 @@ A widget is considered **first-class** when it meets *all* of the following:
 | ListView | Done | Done | Mouse selection/hover + wheel scroll + ensure-visible keyboard navigation + selection messages/tests |
 | Tabs | Done | Done | Header mouse+keyboard activation, focus/child lifecycle polish, CSS component styling, and activation messages/tests |
 | Tree | Done | Done | Mouse/keyboard parity, CSS-driven row states, selection/toggle messages, and behavior tests |
-| Markdown | Done | Done | Width-aware intrinsic sizing + default CSS baseline + behavior coverage + incremental `append` / `MarkdownStream` (splices only changed tail blocks). Gap: standalone `Markdown` does not post `TableOfContentsUpdated` on `set_markup`/`append` when headings change (Python does; only `MarkdownViewer` posts it today) |
+| Markdown | Done | Done | Width-aware intrinsic sizing + default CSS baseline + behavior coverage + incremental `append` / `MarkdownStream` (splices only changed tail blocks). Posts `TableOfContentsUpdated` on `set_markup` and on an `append` that changes the headings. Gap: no initial post on mount (Python posts one) |
 | Pretty | Done | Done | Multiline fallback, component styling hooks, and intrinsic sizing |
 | Modal / overlay | Done | Done | Focus-trap event routing, `Esc` dismiss semantics, and message-driven visibility control |
 | Spacer | Done | Done | Intentional minimal widget with intrinsic width hints and default style semantics |
