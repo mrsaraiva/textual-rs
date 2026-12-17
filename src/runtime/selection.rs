@@ -16,6 +16,9 @@
 //! resolves open ends, and `update_selection` / `clear_selection` /
 //! `get_selection` hold and report the widget's part of the selection.
 
+use std::time::Duration;
+
+use crate::message::{MessageEvent, ScrollbarAxis, ScrollbarScrollTo};
 use crate::node_id::NodeId;
 use crate::selection::{Selection, anchor_key};
 use crate::widget_tree::WidgetTree;
@@ -123,6 +126,33 @@ fn selection_bounds(container: Region, start: (i32, i32), end: (i32, i32)) -> Ve
     regions
 }
 
+/// Python `split_horizontal`: rows above `cut` and rows from `cut` down.
+fn split_horizontal(region: Region, cut: i32) -> (Region, Region) {
+    let cut = cut.clamp(0, region.height.max(0));
+    (
+        Region::new(region.x, region.y, region.width, cut),
+        Region::new(region.x, region.y + cut, region.width, region.height - cut),
+    )
+}
+
+/// Python `_auto_scroll.get_auto_scroll_regions`: the bands at the top and
+/// bottom of a scrollable region that auto-scroll while selecting. Each band
+/// is `auto_scroll_lines` tall but never more than its half of the region, so
+/// the two never overlap.
+pub(crate) fn get_auto_scroll_regions(region: Region, auto_scroll_lines: i32) -> (Region, Region) {
+    let (top_half, bottom_half) = split_horizontal(region, region.height / 2);
+    let up =
+        Region::new(region.x, region.y, region.width, auto_scroll_lines).intersection(top_half);
+    let down = Region::new(
+        region.x,
+        region.y + region.height - auto_scroll_lines,
+        region.width,
+        auto_scroll_lines,
+    )
+    .intersection(bottom_half);
+    (up, down)
+}
+
 fn shape_overlaps(shape: &[Region], region: Region) -> bool {
     shape.iter().any(|part| part.overlaps(region))
 }
@@ -180,7 +210,36 @@ pub(crate) struct ScreenSelection {
     pub(crate) down_click_count: u8,
     /// Last pointer position seen, used for pointer deltas.
     pub(crate) last_pointer: Option<(u16, u16)>,
+    /// Running select auto-scroll (Python `_auto_select_scroll_timer`).
+    pub(crate) auto_scroll: Option<AutoScroll>,
+    /// The auto-scroll timer fired (or auto-scroll just started) and a
+    /// step is waiting to run.
+    pub(crate) auto_scroll_due: bool,
 }
+
+/// Python `Screen._start_auto_scroll` state: the timer scrolling a container
+/// while a selection drag rests in one of its edge bands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AutoScroll {
+    /// Runtime timer driving the steps (one per frame).
+    pub(crate) timer_id: u64,
+    /// The scroll host being scrolled.
+    pub(crate) container: NodeId,
+    /// Lines to scroll per step (negative scrolls up; may be fractional).
+    pub(crate) lines_per_step: f32,
+    /// Fractional scroll target, so slow speeds still advance on integer
+    /// scroll hosts.
+    pub(crate) target_y: f32,
+}
+
+/// Python `constants.MAX_FPS` default: auto-scroll steps once per frame.
+const SELECT_AUTO_SCROLL_FPS: f32 = 60.0;
+
+/// Defaults mirroring Python `App.ENABLE_SELECT_AUTO_SCROLL`,
+/// `App.SELECT_AUTO_SCROLL_LINES` and `App.SELECT_AUTO_SCROLL_SPEED`.
+pub(crate) const DEFAULT_ENABLE_SELECT_AUTO_SCROLL: bool = true;
+pub(crate) const DEFAULT_SELECT_AUTO_SCROLL_LINES: usize = 3;
+pub(crate) const DEFAULT_SELECT_AUTO_SCROLL_SPEED: f32 = 60.0;
 
 // ---------------------------------------------------------------------------
 // Tree geometry queries used by the selection walk
@@ -286,6 +345,22 @@ impl<'a> SelectGeometry<'a> {
         let max_x = virtual_w.saturating_sub(viewport_w) as i32;
         let max_y = virtual_h.saturating_sub(viewport_h) as i32;
         Some((n.widget.scroll_offset_f32().1, max_x, max_y))
+    }
+
+    /// Python `Widget.allow_vertical_scroll`: a scroll host that can scroll
+    /// vertically (it overflows and its `overflow-y` is not `hidden`).
+    fn allow_vertical_scroll(&self, node: NodeId) -> bool {
+        let Some((_, _, max_y)) = self.scroll_metrics(node) else {
+            return false;
+        };
+        if max_y <= 0 {
+            return false;
+        }
+        let disabled = self.tree.get(node).is_some_and(|n| n.state.disabled);
+        let hidden = super::helpers::resolve_style_in_tree(self.tree, node)
+            .and_then(|style| style.overflow_y)
+            .is_some_and(|overflow| overflow == crate::style::Overflow::Hidden);
+        !disabled && !hidden
     }
 
     /// Python `is_scrollable and (max_scroll_y > 0 or max_scroll_x > 0)`.
@@ -579,6 +654,7 @@ impl App {
     fn sync_selection_tree(&mut self) {
         let tree_id = self.active_widget_tree().map(WidgetTree::tree_id);
         if self.screen_selection.tree_id != tree_id {
+            self.stop_auto_scroll();
             self.screen_selection = ScreenSelection {
                 tree_id,
                 ..ScreenSelection::default()
@@ -667,7 +743,7 @@ impl App {
             })
         });
         self.screen_selection.select_state = state;
-        self.screen_selection.selecting = state.is_some();
+        self.set_selecting(state.is_some());
     }
 
     /// Resolve the select end under a screen cell (Python's `MouseMove`
@@ -756,7 +832,7 @@ impl App {
             None => {
                 // Widgets were removed since the selection started.
                 self.screen_selection.select_state = None;
-                self.screen_selection.selecting = false;
+                self.set_selecting(false);
             }
         }
     }
@@ -832,7 +908,7 @@ impl App {
     pub(super) fn clear_selection_with(&mut self, pending: &mut PendingInvalidation) {
         self.sync_selection_tree();
         self.screen_selection.select_state = None;
-        self.screen_selection.selecting = false;
+        self.set_selecting(false);
         self.set_selections(Vec::new(), pending);
     }
 
@@ -899,7 +975,7 @@ impl App {
         match multi_click_range {
             Some((target, (from, to))) => {
                 self.screen_selection.select_state = None;
-                self.screen_selection.selecting = false;
+                self.set_selecting(false);
                 self.set_selections(vec![(target, Selection::from_offsets(from, to))], pending);
             }
             None => self.begin_select_state(screen_x, screen_y),
@@ -916,13 +992,228 @@ impl App {
         pending: &mut PendingInvalidation,
     ) {
         self.sync_selection_tree();
+        let delta_y = self
+            .screen_selection
+            .last_pointer
+            .map_or(0, |(_, last_y)| i32::from(screen_y) - i32::from(last_y));
         self.screen_selection.last_pointer = Some((screen_x, screen_y));
         if !self.screen_selection.selecting || self.screen_selection.select_state.is_none() {
             return;
         }
-        if self.update_select_end(screen_x, screen_y).is_some() {
+        match self.update_select_end(screen_x, screen_y) {
+            Some(widget) => {
+                self.apply_select_state(pending);
+                self.check_auto_scroll(widget, screen_x, screen_y, delta_y);
+            }
+            None => self.stop_auto_scroll(),
+        }
+    }
+
+    /// Python `Screen._selecting` setter + `_watch__selecting`: auto-scroll
+    /// only runs while selecting.
+    fn set_selecting(&mut self, selecting: bool) {
+        self.screen_selection.selecting = selecting;
+        if !selecting {
+            self.stop_auto_scroll();
+        }
+    }
+
+    /// Python `Screen._check_auto_scroll`: start, update or stop auto-scroll
+    /// for a drag at `(screen_x, screen_y)` over `select_widget`.
+    ///
+    /// The first scrollable ancestor (or the widget itself) whose top or
+    /// bottom edge band contains the pointer, and that still has room to
+    /// scroll that way, is scrolled; the closer to the edge, the faster.
+    /// Purely horizontal motion does not start auto-scroll.
+    fn check_auto_scroll(
+        &mut self,
+        select_widget: NodeId,
+        screen_x: u16,
+        screen_y: u16,
+        delta_y: i32,
+    ) {
+        if !self.enable_select_auto_scroll {
+            return;
+        }
+        if self.screen_selection.auto_scroll.is_none() && delta_y.abs() < 1 {
+            // Horizontal motion: assume the user doesn't want to scroll.
+            return;
+        }
+        let lines = self.select_auto_scroll_lines.max(1) as i32;
+        let (x, y) = (i32::from(screen_x), i32::from(screen_y));
+        let start = self.active_widget_tree().and_then(|tree| {
+            let geo = SelectGeometry::new(tree);
+            std::iter::once(select_widget)
+                .chain(tree.ancestors(select_widget))
+                .filter(|&ancestor| geo.allow_vertical_scroll(ancestor))
+                .find_map(|ancestor| {
+                    let (scroll_y, _, max_y) = geo.scroll_metrics(ancestor)?;
+                    let (up, down) = get_auto_scroll_regions(geo.content_region(ancestor), lines);
+                    if up.contains_point(x, y) {
+                        let speed = (lines - (y - up.y)) as f32 / lines as f32;
+                        (scroll_y > 0.0 && speed > 0.0).then_some((ancestor, -1.0, speed))
+                    } else if down.contains_point(x, y) {
+                        let speed = (y - down.y) as f32 / lines as f32;
+                        (scroll_y < max_y as f32 && speed > 0.0).then_some((ancestor, 1.0, speed))
+                    } else {
+                        None
+                    }
+                })
+        });
+        match start {
+            Some((container, direction, speed)) => {
+                self.start_auto_scroll(container, direction, speed)
+            }
+            None => self.stop_auto_scroll(),
+        }
+    }
+
+    /// Python `Screen._start_auto_scroll`: (re)start the per-frame timer.
+    /// The first step runs right away (Python scrolls once immediately).
+    fn start_auto_scroll(&mut self, container: NodeId, direction: f32, speed: f32) {
+        self.stop_auto_scroll();
+        let lines_per_step =
+            direction * (self.select_auto_scroll_speed / SELECT_AUTO_SCROLL_FPS) * speed;
+        let target_y = self
+            .active_widget_tree()
+            .and_then(|tree| tree.get(container))
+            .map_or(0.0, |node| node.widget.scroll_offset_f32().1);
+        let timer_id = self.alloc_timer_id();
+        let runtime_node = self.runtime_node_id();
+        self.timers.schedule_interval(
+            timer_id,
+            runtime_node,
+            Duration::from_secs_f32(1.0 / SELECT_AUTO_SCROLL_FPS),
+            None,
+            false,
+        );
+        self.screen_selection.auto_scroll = Some(AutoScroll {
+            timer_id,
+            container,
+            lines_per_step,
+            target_y,
+        });
+        self.screen_selection.auto_scroll_due = true;
+    }
+
+    /// Python `Screen._stop_auto_scroll`.
+    pub(super) fn stop_auto_scroll(&mut self) {
+        if let Some(scroll) = self.screen_selection.auto_scroll.take() {
+            self.timers.cancel(scroll.timer_id);
+        }
+        self.screen_selection.auto_scroll_due = false;
+    }
+
+    /// True when `timer_id` is the select auto-scroll timer (its fires are
+    /// consumed by the runtime, not delivered as `TimerFired`).
+    pub(super) fn is_select_auto_scroll_timer(&self, timer_id: u64) -> bool {
+        self.screen_selection
+            .auto_scroll
+            .is_some_and(|scroll| scroll.timer_id == timer_id)
+    }
+
+    /// Mark an auto-scroll step as due (its timer fired).
+    pub(super) fn mark_select_auto_scroll_due(&mut self) {
+        self.screen_selection.auto_scroll_due = true;
+    }
+
+    /// Consume the pending auto-scroll step flag.
+    pub(super) fn take_select_auto_scroll_due(&mut self) -> bool {
+        std::mem::take(&mut self.screen_selection.auto_scroll_due)
+    }
+
+    /// One auto-scroll step (Python `_auto_scroll_y`): extend the selection
+    /// to whatever is under the resting pointer in the last rendered frame
+    /// (so it trails the scroll by one step), then scroll the
+    /// container by the step. Returns the scroll request for the container,
+    /// to be dispatched on the message bus; `None` stops auto-scroll (no
+    /// longer selecting, or no room left to scroll).
+    ///
+    /// Python only re-derives the selection here; re-resolving the end under
+    /// the pointer as well is what lets the drag keep extending while the
+    /// mouse rests in the band (Python's stale end leaves a partial range in
+    /// the middle of the selection).
+    pub(super) fn select_auto_scroll_step(
+        &mut self,
+        pending: &mut PendingInvalidation,
+    ) -> Option<MessageEvent> {
+        let scroll = self.screen_selection.auto_scroll?;
+        if !self.screen_selection.selecting || self.screen_selection.select_state.is_none() {
+            self.stop_auto_scroll();
+            return None;
+        }
+        if let Some((x, y)) = self.screen_selection.last_pointer
+            && self.update_select_end(x, y).is_some()
+        {
             self.apply_select_state(pending);
         }
+        let max_y = self.active_widget_tree().and_then(|tree| {
+            SelectGeometry::new(tree)
+                .scroll_metrics(scroll.container)
+                .map(|(_, _, max_y)| max_y as f32)
+        });
+        let Some(max_y) = max_y else {
+            self.stop_auto_scroll();
+            return None;
+        };
+        let target_y = (scroll.target_y + scroll.lines_per_step).clamp(0.0, max_y);
+        if (target_y - scroll.target_y).abs() < f32::EPSILON {
+            // Reached the end: nothing left to scroll in this direction.
+            self.stop_auto_scroll();
+            return None;
+        }
+        if let Some(state) = self.screen_selection.auto_scroll.as_mut() {
+            state.target_y = target_y;
+        }
+        Some(MessageEvent::new(
+            scroll.container,
+            ScrollbarScrollTo {
+                axis: ScrollbarAxis::Vertical,
+                offset: target_y,
+                animate: false,
+                scroll_duration: None,
+            },
+        ))
+    }
+
+    /// Enable or disable auto-scrolling while drag-selecting near the top or
+    /// bottom edge of a scrollable container (Python
+    /// `App.ENABLE_SELECT_AUTO_SCROLL`, default `true`).
+    pub fn set_enable_select_auto_scroll(&mut self, enabled: bool) {
+        self.enable_select_auto_scroll = enabled;
+        if !enabled {
+            self.stop_auto_scroll();
+        }
+    }
+
+    /// Whether select auto-scroll is enabled. See
+    /// [`App::set_enable_select_auto_scroll`].
+    pub fn enable_select_auto_scroll(&self) -> bool {
+        self.enable_select_auto_scroll
+    }
+
+    /// Height in lines of the auto-scroll bands at the top and bottom of a
+    /// scrollable container (Python `App.SELECT_AUTO_SCROLL_LINES`, default
+    /// `3`). Each band is capped at half the container's height.
+    pub fn set_select_auto_scroll_lines(&mut self, lines: usize) {
+        self.select_auto_scroll_lines = lines.max(1);
+    }
+
+    /// See [`App::set_select_auto_scroll_lines`].
+    pub fn select_auto_scroll_lines(&self) -> usize {
+        self.select_auto_scroll_lines
+    }
+
+    /// Maximum select auto-scroll speed in lines per second, reached at the
+    /// outer edge of a band (Python `App.SELECT_AUTO_SCROLL_SPEED`, default
+    /// `60.0`).
+    pub fn set_select_auto_scroll_speed(&mut self, lines_per_second: f32) {
+        self.select_auto_scroll_speed = lines_per_second.max(0.0);
+    }
+
+    /// See [`App::set_select_auto_scroll_speed`].
+    pub fn select_auto_scroll_speed(&self) -> f32 {
+        self.select_auto_scroll_speed
     }
 
     /// Release handling for selection (Python `Screen._forward_event`
@@ -951,7 +1242,7 @@ impl App {
             self.selection_on_mouse_move(screen_x, screen_y, pending);
         }
         self.screen_selection.mouse_down_offset = None;
-        self.screen_selection.selecting = false;
+        self.set_selecting(false);
     }
 }
 
@@ -973,6 +1264,40 @@ fn resolve_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Port of Python `tests/test_auto_scroll.py::test_auto_scroll_regions`.
+    #[test]
+    fn auto_scroll_regions_match_python() {
+        let cases = [
+            (
+                Region::new(0, 0, 100, 20),
+                1,
+                (Region::new(0, 0, 100, 1), Region::new(0, 19, 100, 1)),
+            ),
+            (
+                Region::new(0, 0, 100, 20),
+                3,
+                (Region::new(0, 0, 100, 3), Region::new(0, 17, 100, 3)),
+            ),
+            (
+                Region::new(0, 0, 100, 5),
+                3,
+                (Region::new(0, 0, 100, 2), Region::new(0, 2, 100, 3)),
+            ),
+            (
+                Region::new(0, 0, 100, 5),
+                5,
+                (Region::new(0, 0, 100, 2), Region::new(0, 2, 100, 3)),
+            ),
+        ];
+        for (region, lines, expected) in cases {
+            assert_eq!(
+                get_auto_scroll_regions(region, lines),
+                expected,
+                "{region:?} {lines}"
+            );
+        }
+    }
 
     #[test]
     fn selection_bounds_single_line() {

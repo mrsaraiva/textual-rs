@@ -7,6 +7,27 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: auto-scroll while drag-selecting (Python 8.2.0, PR #6440)
+
+While a text-selection drag rests in the top or bottom band of a vertically
+scrollable container, a per-frame runtime timer keeps scrolling it and extends
+the selection to the rows scrolled under the pointer. The closer to the edge,
+the faster. Purely horizontal motion does not start it, and it stops on
+release, when the pointer leaves the band, or when there is no room left to
+scroll. The scroll goes through the message bus (`ScrollbarScrollTo` to the
+container).
+
+- New App settings mirroring Python's class variables:
+  `App::set_enable_select_auto_scroll` (`ENABLE_SELECT_AUTO_SCROLL`, default
+  `true`), `App::set_select_auto_scroll_lines` (`SELECT_AUTO_SCROLL_LINES`,
+  default `3`) and `App::set_select_auto_scroll_speed`
+  (`SELECT_AUTO_SCROLL_SPEED`, default `60.0` lines per second), each with a
+  getter.
+- Deviation from Python: each step re-resolves the selection end under the
+  resting pointer (Python keeps the stale end), and the start anchor
+  subtracts the container's scroll delta (Python adds it, which drifts the
+  start during auto-scroll).
+
 ### Changed: screen-level text selection model (Python 8.2.0, 8.2.6)
 
 Ports Python Textual's screen selection (`SelectState`, `Selection`,

@@ -384,3 +384,167 @@ fn click_clears_selection() {
     })
     .unwrap();
 }
+
+/// A tall scrollable container for select auto-scroll (Python 8.2.0, PR
+/// #6440): "BEFORE" on row 0, a 10-row `#scroller` of 30 items on rows 1-10,
+/// "AFTER" on row 11. With the default 3-line bands, rows 1-3 scroll up and
+/// rows 8-10 scroll down (row 8 at zero speed).
+struct AutoScrollApp;
+
+impl TextualApp for AutoScrollApp {
+    fn compose(&mut self) -> AppRoot {
+        let mut scroller = VerticalScroll::new().id("scroller");
+        for i in 0..30 {
+            scroller.push(SelText::new(&format!("item-{i:02}")).class("item"));
+        }
+        AppRoot::new()
+            .with_child(SelText::new("BEFORE").id("before"))
+            .with_child(scroller)
+            .with_child(SelText::new("AFTER").id("after"))
+    }
+
+    fn configure(&mut self, app: &mut App) -> crate::Result<()> {
+        app.load_stylesheet(
+            "Screen { layout: vertical; }
+             #before, #after, .item { height: 1; }
+             #scroller { height: 10; border: none; padding: 0; }",
+        );
+        Ok(())
+    }
+}
+
+fn scroller_offset_y(pilot: &mut crate::Pilot<'_>) -> f32 {
+    pilot
+        .app_mut()
+        .with_query_one_mut_as::<VerticalScroll, _>("#scroller", |scroller| {
+            scroller.scroll_offset_f32().1
+        })
+        .expect("scroller")
+}
+
+fn frames(count: u32) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(f64::from(count) / 60.0)
+}
+
+#[test]
+fn select_auto_scroll_settings_default_to_python_values() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        assert!(pilot.app().enable_select_auto_scroll());
+        assert_eq!(pilot.app().select_auto_scroll_lines(), 3);
+        assert_eq!(pilot.app().select_auto_scroll_speed(), 60.0);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Dragging into the bottom band keeps scrolling the container while the
+/// pointer rests there, and the selection follows the rows scrolled under it.
+#[test]
+fn drag_into_bottom_band_auto_scrolls_and_extends_selection() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        // x = 7 is past the end of each item, so the row under the pointer
+        // is selected in full.
+        pilot.mouse_down(0, 2)?;
+        pilot.move_to(7, 10)?;
+        assert!(scroller_offset_y(pilot) > 0.0, "first step runs right away");
+        pilot.advance_clock(frames(12))?;
+        let scrolled = scroller_offset_y(pilot);
+        assert!(scrolled >= 6.0, "kept scrolling: {scrolled}");
+        // Each step extends the selection to the row that was under the
+        // pointer in the last rendered frame.
+        let text = selected(pilot.app());
+        assert!(text.starts_with("item-01\nitem-02"), "{text:?}");
+        assert!(text.contains("item-14"), "{text:?}");
+        assert!(!text.contains("AFTER"), "{text:?}");
+
+        // Release completes the selection at the row under the pointer and
+        // stops the timer.
+        pilot.mouse_up(7, 10)?;
+        let released = scroller_offset_y(pilot);
+        let last_row = 9 + released as usize;
+        let text = selected(pilot.app());
+        assert!(
+            text.ends_with(&format!("item-{last_row:02}")),
+            "selection ends at the row under the pointer ({last_row}): {text:?}"
+        );
+        pilot.advance_clock(frames(12))?;
+        assert_eq!(scroller_offset_y(pilot), released);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Leaving the band stops auto-scroll; dragging into the top band scrolls
+/// back up.
+#[test]
+fn leaving_band_stops_and_top_band_scrolls_up() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        pilot.mouse_down(0, 2)?;
+        pilot.move_to(0, 10)?;
+        pilot.advance_clock(frames(12))?;
+        pilot.move_to(0, 5)?;
+        let parked = scroller_offset_y(pilot);
+        pilot.advance_clock(frames(12))?;
+        assert_eq!(
+            scroller_offset_y(pilot),
+            parked,
+            "middle rows do not scroll"
+        );
+
+        pilot.move_to(0, 1)?;
+        pilot.advance_clock(frames(12))?;
+        assert!(scroller_offset_y(pilot) < parked, "top band scrolls up");
+        pilot.mouse_up(0, 1)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Python `_check_auto_scroll`: purely horizontal motion inside a band does
+/// not start auto-scroll.
+#[test]
+fn horizontal_drag_in_band_does_not_auto_scroll() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        pilot.mouse_down(0, 10)?;
+        pilot.move_to(5, 10)?;
+        pilot.advance_clock(frames(12))?;
+        assert_eq!(scroller_offset_y(pilot), 0.0);
+        // Same-widget selection includes the cell under the pointer.
+        assert_eq!(selected(pilot.app()), "item-0");
+        pilot.mouse_up(5, 10)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// `App::set_enable_select_auto_scroll(false)` (Python
+/// `ENABLE_SELECT_AUTO_SCROLL = False`) turns auto-scroll off.
+#[test]
+fn disabling_select_auto_scroll_turns_it_off() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        pilot.app_mut().set_enable_select_auto_scroll(false);
+        pilot.mouse_down(0, 2)?;
+        pilot.move_to(7, 10)?;
+        pilot.advance_clock(frames(12))?;
+        assert_eq!(scroller_offset_y(pilot), 0.0);
+        let text = selected(pilot.app());
+        assert!(text.ends_with("item-09"), "{text:?}");
+        pilot.mouse_up(7, 10)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// No auto-scroll once the container cannot scroll further that way.
+#[test]
+fn top_band_without_room_does_not_auto_scroll() {
+    crate::run_test_sized(AutoScrollApp, 20, 14, |pilot| {
+        pilot.mouse_down(0, 6)?;
+        pilot.move_to(0, 1)?;
+        pilot.advance_clock(frames(12))?;
+        assert_eq!(scroller_offset_y(pilot), 0.0);
+        pilot.mouse_up(0, 1)?;
+        Ok(())
+    })
+    .unwrap();
+}

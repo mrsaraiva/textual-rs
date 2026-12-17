@@ -3985,6 +3985,10 @@ impl App {
                 self.run_due_widget_timer_callbacks(&mut pending_invalidation);
             }
 
+            // Select auto-scroll step (runtime-owned timer, see
+            // `runtime/selection.rs`).
+            self.run_select_auto_scroll_step(root, &mut pending_invalidation);
+
             let phase_started = Instant::now();
             let mut focused_help_outcome = self.dispatch_focused_help_changed(root);
             focused_help_us = Some(
@@ -4617,6 +4621,11 @@ impl App {
             if self.has_pending_widget_timer_fires() {
                 progressed = true;
                 self.run_due_widget_timer_callbacks(pending);
+            }
+
+            // Select auto-scroll step, as in the live loop.
+            if self.run_select_auto_scroll_step(root, pending) {
+                progressed = true;
             }
 
             // Async task completions.
@@ -5421,6 +5430,27 @@ impl App {
                 pending.request_full_content();
             }
         }
+    }
+
+    /// Run one select auto-scroll step when its timer fired (or auto-scroll
+    /// just started): extend the selection, then scroll the container through
+    /// the message bus (`ScrollbarScrollTo` to the container). Returns `true`
+    /// if a step was due.
+    fn run_select_auto_scroll_step(
+        &mut self,
+        root: &mut dyn Widget,
+        pending: &mut PendingInvalidation,
+    ) -> bool {
+        if !self.take_select_auto_scroll_due() {
+            return false;
+        }
+        if let Some(scroll) = self.select_auto_scroll_step(pending) {
+            let mut outcome = self.dispatch_message_queue_with_runtime(root, vec![scroll]);
+            self.absorb_outcome(&mut outcome, pending, InvalidationScope::Global);
+            pending.request_flags(crate::event::InvalidationFlags::layout());
+            pending.request_full_content();
+        }
+        true
     }
 
     /// Inject a mouse press at a screen coordinate (a move to the cell, then

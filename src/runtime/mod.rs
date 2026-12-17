@@ -728,6 +728,12 @@ pub struct App {
     /// Screen-level text selection (Python `Screen.selections` and select
     /// state); see `runtime/selection.rs`.
     screen_selection: selection::ScreenSelection,
+    /// Python `App.ENABLE_SELECT_AUTO_SCROLL`.
+    enable_select_auto_scroll: bool,
+    /// Python `App.SELECT_AUTO_SCROLL_LINES`.
+    select_auto_scroll_lines: usize,
+    /// Python `App.SELECT_AUTO_SCROLL_SPEED` (lines per second).
+    select_auto_scroll_speed: f32,
     selection_click_state: Option<SelectionClickState>,
     async_tasks: AsyncTaskRuntime,
     timers: TimerRuntime,
@@ -973,6 +979,9 @@ impl App {
             notifications_dirty: false,
             clipboard: None,
             screen_selection: selection::ScreenSelection::default(),
+            enable_select_auto_scroll: selection::DEFAULT_ENABLE_SELECT_AUTO_SCROLL,
+            select_auto_scroll_lines: selection::DEFAULT_SELECT_AUTO_SCROLL_LINES,
+            select_auto_scroll_speed: selection::DEFAULT_SELECT_AUTO_SCROLL_SPEED,
             selection_click_state: None,
             async_tasks: AsyncTaskRuntime::default(),
             timers: TimerRuntime::default(),
@@ -1165,6 +1174,9 @@ impl App {
                 }
                 Some(id) if self.widget_timer_callbacks.contains_key(&id) => {
                     self.pending_widget_timer_fires.push(id);
+                }
+                Some(id) if self.is_select_auto_scroll_timer(id) => {
+                    self.mark_select_auto_scroll_due();
                 }
                 _ => messages.push(event),
             }
