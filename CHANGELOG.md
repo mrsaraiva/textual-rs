@@ -164,6 +164,95 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
 - **`Pilot::press_event(KeyEvent)`** injects a raw crossterm key event
   (including `kind` and `state`) in `run_test`.
 
+### Added: App and Screen `ALLOW_SELECT` switches
+
+Python gates text selection on `widget.allow_select and
+screen.allow_select and app.ALLOW_SELECT`. The two outer switches are now
+available:
+
+- `App::set_allow_select(bool)` / `App::allow_select()` (Python
+  `App.ALLOW_SELECT`, default `true`).
+- `Screen::allow_select()` for pushed screens and
+  `AppRoot::with_allow_select(bool)` for the app's main screen (Python
+  `Screen.ALLOW_SELECT`, default `true`).
+
+When either is off, presses and drags (including double and triple clicks)
+do not start a selection. A pushed screen's root now allows selection by
+default, as Python's `Screen` does.
+
+### Added: `Static` and `Label` take part in text selection (Python parity)
+
+As in Python (`ALLOW_SELECT` is `True` for `Static` / `Label`, and their
+`Content` visual provides `get_selection`), a drag over `Static` and `Label`
+now selects their text, across widgets, and `App::get_selected_text()`
+returns it.
+
+- A cell maps back to the source text through the same word wrap and
+  alignment the widget rendered with, so selecting over wrapped rows extracts
+  the logical text (markup stripped). Python attaches per-character `offset`
+  metadata for this; Rust records the render width and alignment and
+  re-derives the wrap (`Content::wrapped_line_sources`).
+- The selection is highlighted with the screen's `screen--selection` component
+  style, applied to each logical line before wrapping as Python's
+  `_wrap_and_format` does. Rendering without a selection is unchanged.
+- `Static` with rich `Text` content is selectable without wrap mapping;
+  arbitrary renderables have no text positions and select as containers.
+
+### Added: `TextSelected` message (Python 6.11.0, PR #6290)
+
+The screen posts `crate::message::TextSelected` on the message bus after a
+mouse release. It bubbles from the screen root to the app, where
+`TextualApp::on_text_selected` (new typed hook) and `on_message` receive it.
+Read the selection with `App::get_selected_text()`. As in Python it is posted
+on every release, so a plain click (which clears the selection) posts it with
+an empty selection.
+
+### Added: auto-scroll while drag-selecting (Python 8.2.0, PR #6440)
+
+While a text-selection drag rests in the top or bottom band of a vertically
+scrollable container, a per-frame runtime timer keeps scrolling it and extends
+the selection to the rows scrolled under the pointer. The closer to the edge,
+the faster. Purely horizontal motion does not start it, and it stops on
+release, when the pointer leaves the band, or when there is no room left to
+scroll. The scroll goes through the message bus (`ScrollbarScrollTo` to the
+container).
+
+- New App settings mirroring Python's class variables:
+  `App::set_enable_select_auto_scroll` (`ENABLE_SELECT_AUTO_SCROLL`, default
+  `true`), `App::set_select_auto_scroll_lines` (`SELECT_AUTO_SCROLL_LINES`,
+  default `3`) and `App::set_select_auto_scroll_speed`
+  (`SELECT_AUTO_SCROLL_SPEED`, default `60.0` lines per second), each with a
+  getter.
+- Deviation from Python: each step re-resolves the selection end under the
+  resting pointer (Python keeps the stale end), and the start anchor
+  subtracts the container's scroll delta (Python adds it, which drifts the
+  start during auto-scroll).
+
+### Changed: screen-level text selection model (Python 8.2.0, 8.2.6)
+
+Ports Python Textual's screen selection (`SelectState`, `Selection`,
+`_walk_selected_widgets`, `Compositor.get_widget_and_offset_at`) into a new
+runtime module, replacing the single "selection owner" drag.
+
+- A drag can now span several selectable widgets. Each one between the start
+  and end in document order is asked to select its slice through the
+  `Selectable` hooks, and `App::get_selected_text()` joins them (Python
+  `Screen.get_selected_text`). `App::clear_selection()` clears it.
+- **Selecting over containers:** `Container`, `ScrollView` and the app root
+  now allow selection (Python `ALLOW_SELECT`). A drag that starts or ends on
+  container padding, or in a scrollable container's gap rows, resolves to the
+  nearest selectable content, and dragging into or out of a scrolled
+  container picks up the rows scrolled out of view.
+- **Selecting outside the text:** a pointer past the end of a line selects to
+  the end of that line, and a pointer below the last line selects to the end
+  of the text (`crate::selection::anchor_in_text`).
+- New public `crate::selection::Selection` (Python `textual.selection`) with
+  `extract` and `get_span`.
+- A release on the press cell clears the selection unless the widget is a
+  `-textual-system` widget, as in Python.
+- `Pilot::mouse_down` / `Pilot::mouse_up` mirror Python's pilot (move to the
+  cell, then press or release).
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and

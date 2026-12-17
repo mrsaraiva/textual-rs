@@ -30,6 +30,7 @@ pub mod renderables;
 pub mod routing;
 pub mod runtime;
 pub mod screen;
+pub mod selection;
 pub mod signal;
 pub mod style;
 pub mod theme;

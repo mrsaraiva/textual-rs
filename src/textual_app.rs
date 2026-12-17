@@ -262,6 +262,12 @@ pub trait TextualApp: Send + 'static {
     /// Typed convenience hook for command palette open.
     fn on_command_palette_opened(&mut self, _ctx: &mut crate::event::WidgetCtx) {}
 
+    /// Typed convenience hook for [`crate::message::TextSelected`] (Python
+    /// `on_text_selected`), posted by the screen on every mouse release after
+    /// a selection gesture. Read the text with `App::get_selected_text()`
+    /// from `on_message_with_app`, or keep state here.
+    fn on_text_selected(&mut self, _ctx: &mut crate::event::WidgetCtx) {}
+
     /// Typed convenience hook for command palette close.
     fn on_command_palette_closed(&mut self, _ctx: &mut crate::event::WidgetCtx) {}
 
@@ -1348,6 +1354,12 @@ impl<T: TextualApp> Widget for TextualAppAdapter<T> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .on_tab_activated(m.index, &m.title, ctx);
+        }
+        if message.is::<crate::message::TextSelected>() {
+            self.app
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_text_selected(ctx);
         }
         if ctx.handled() {
         }

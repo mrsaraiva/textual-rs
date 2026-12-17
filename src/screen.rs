@@ -120,6 +120,14 @@ pub trait Screen: Send + Sync {
         None
     }
 
+    /// Whether text can be selected on this screen (Python
+    /// `Screen.ALLOW_SELECT` / `Screen.allow_select`, default `true`). When
+    /// `false`, presses and drags on this screen do not select text. The
+    /// app-wide switch is [`crate::runtime::App::set_allow_select`].
+    fn allow_select(&self) -> bool {
+        true
+    }
+
     // -----------------------------------------------------------------------
     // Handler surface (Screen as a DOMNode — Python parity)
     // -----------------------------------------------------------------------
@@ -387,6 +395,15 @@ impl Widget for ScreenHost {
             .lock()
             .map(|screen| screen.bindings())
             .unwrap_or_default()
+    }
+
+    /// The screen node's own `allow_select` is the screen switch (Python
+    /// `Screen.allow_select` returns `Screen.ALLOW_SELECT`).
+    fn allow_select(&self) -> bool {
+        self.screen
+            .lock()
+            .map(|screen| screen.allow_select())
+            .unwrap_or(true)
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut crate::event::WidgetCtx) {

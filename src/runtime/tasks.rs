@@ -972,11 +972,9 @@ mod tests {
     /// `UnknownMode` (Python `UnknownModeError`) instead of blocking.
     #[test]
     fn push_screen_wait_to_unknown_mode_errors() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         let mut app = crate::runtime::App::new().expect("app should initialize");
-        register_ui_thread();
-        let worker = std::thread::spawn(|| {
+        register_ui_thread(false);
+        let worker = spawn_worker(|| {
             crate::runtime::App::push_screen_wait_to_mode("nope", Box::new(AnswerScreen))
         });
         for _ in 0..2000 {

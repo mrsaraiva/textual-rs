@@ -385,7 +385,6 @@ fn take_toc(log: &TocLog) -> Vec<Vec<(usize, String, String)>> {
 /// update carrying the whole table of contents; plain text posts none.
 #[test]
 fn append_posts_table_of_contents_update_only_when_headings_change() {
-    let _serial = serial();
     let log: TocLog = Arc::default();
     let app = TocApp {
         initial: "# Title\n\nIntro text.\n",
@@ -446,7 +445,6 @@ fn append_posts_table_of_contents_update_only_when_headings_change() {
 /// Python `Markdown.update` always posts `TableOfContentsUpdated`.
 #[test]
 fn set_markup_posts_table_of_contents_update() {
-    let _serial = serial();
     let log: TocLog = Arc::default();
     let app = TocApp {
         initial: "",

@@ -298,6 +298,25 @@ pub trait Focus {
 // ── Selectable (screen-level text selection) ───────────────────────────
 
 /// Screen-level text selection participation. Opt in with `#[widget(Selectable)]`.
+///
+/// The runtime owns the selection (Python `Screen.selections`, see
+/// `App::get_selected_text`); widgets map pointer cells to content offsets
+/// and hold their own part of it:
+///
+/// - `allow_select`: the widget takes part in selection. Containers allow it
+///   (a press in their empty space starts a selection); text widgets that
+///   also implement `selection_at` are selected as content.
+/// - `selection_at(x, y)`: content-local cell to content offset (`row` =
+///   logical line, `col` = grapheme index). A cell past the end of a line
+///   should resolve to the end of that line; return `None` for a row with no
+///   text. The runtime already maps cells below the content box to its
+///   bottom-right cell and clamps cells left of / above it.
+///   [`crate::selection::anchor_in_text`] implements this for unwrapped text.
+/// - `selection_all_range`: the full range, used to resolve open-ended
+///   selections (a widget selected from or to one of its ends).
+/// - `update_selection(from, to)`: the widget's selected range, `from` before
+///   `to`, `to` exclusive. [`crate::selection::Selection::extract`] turns it
+///   into text for `get_selection`.
 pub trait Selectable {
     fn allow_select(&self) -> bool {
         false

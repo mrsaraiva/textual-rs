@@ -2598,7 +2598,6 @@ impl App {
             let timing_on = timing_enabled();
             let loop_started = Instant::now();
             let mut input_kind = "none";
-            self.validate_active_selection_owner();
             let mut input_dispatch_us: u128 = 0;
             let mut background_us: Option<u128> = None;
             let mut focused_help_us: Option<u128> = None;
@@ -3326,19 +3325,11 @@ impl App {
                                         );
                                     }
                                 }
-                                if let Some(owner) = self.active_selection_owner
-                                    && self.selection_drag_active
-                                {
-                                    let (sx, sy) = self.content_local_coords_auto(
-                                        owner,
-                                        mouse.column,
-                                        mouse.row,
-                                    );
-                                    if self.update_selection_drag(owner, sx, sy).unwrap_or(false) {
-                                        pending_invalidation
-                                            .request_widget_rect(&self.hit_test, owner);
-                                    }
-                                }
+                                self.selection_on_mouse_move(
+                                    mouse.column,
+                                    mouse.row,
+                                    &mut pending_invalidation,
+                                );
                                 if self.update_hover_tooltip(mouse.column, mouse.row) {
                                     pending_invalidation
                                         .request_flags(crate::event::InvalidationFlags::layout());
@@ -3486,37 +3477,13 @@ impl App {
                                         crossterm::event::MouseButton::Left
                                             | crossterm::event::MouseButton::Right
                                     ) {
-                                        let previous_owner = self.active_selection_owner;
-                                        let click_count = self.register_selection_click(
-                                            target,
+                                        self.selection_on_mouse_down(
+                                            Some(target),
                                             button,
                                             mouse.column,
                                             mouse.row,
+                                            &mut pending_invalidation,
                                         );
-                                        let changed = match click_count {
-                                            1 => self
-                                                .begin_selection_drag(target, x, y)
-                                                .or_else(|| Some(self.clear_active_selection()))
-                                                .unwrap_or(false),
-                                            2 => self
-                                                .select_word_at(target, x, y)
-                                                .or_else(|| Some(self.clear_active_selection()))
-                                                .unwrap_or(false),
-                                            _ => self
-                                                .select_all_at_target(target)
-                                                .or_else(|| Some(self.clear_active_selection()))
-                                                .unwrap_or(false),
-                                        };
-                                        if changed {
-                                            if let Some(id) = previous_owner {
-                                                pending_invalidation
-                                                    .request_widget_rect(&self.hit_test, id);
-                                            }
-                                            if let Some(id) = self.active_selection_owner {
-                                                pending_invalidation
-                                                    .request_widget_rect(&self.hit_test, id);
-                                            }
-                                        }
                                     } else {
                                         self.clear_selection_click_streak();
                                     }
@@ -3563,16 +3530,17 @@ impl App {
                                         crossterm::event::MouseButton::Left
                                             | crossterm::event::MouseButton::Right
                                     ) {
-                                        self.clear_selection_click_streak();
-                                        let previous_owner = self.active_selection_owner;
-                                        if self.clear_active_selection() {
-                                            if let Some(id) = previous_owner {
-                                                pending_invalidation
-                                                    .request_widget_rect(&self.hit_test, id);
-                                            } else {
-                                                pending_invalidation.request_full_content();
-                                            }
-                                        }
+                                        let button = match btn {
+                                            crossterm::event::MouseButton::Right => 2,
+                                            _ => 0,
+                                        };
+                                        self.selection_on_mouse_down(
+                                            None,
+                                            button,
+                                            mouse.column,
+                                            mouse.row,
+                                            &mut pending_invalidation,
+                                        );
                                     }
                                     // No widget cell under the press: Python
                                     // treats this as a press on the Screen
@@ -3605,7 +3573,11 @@ impl App {
                                 }
                             }
                             MouseEventKind::Up(_) => {
-                                self.end_selection_drag();
+                                self.selection_on_mouse_up(
+                                    mouse.column,
+                                    mouse.row,
+                                    &mut pending_invalidation,
+                                );
                                 let down_target = self.click_tracker.down_target();
                                 let target = self.widget_at_auto(mouse.column, mouse.row);
                                 let (x, y) = target
@@ -3759,6 +3731,20 @@ impl App {
                                 );
                                 if outcome.stop_requested || msg_outcome.stop_requested {
                                     break 'event_loop;
+                                }
+                                // Python `events.TextSelected`, posted by the
+                                // screen after the release.
+                                if let Some(selected) = self.text_selected_message() {
+                                    let mut selected_outcome = self
+                                        .dispatch_message_queue_with_runtime(root, vec![selected]);
+                                    self.absorb_outcome(
+                                        &mut selected_outcome,
+                                        &mut pending_invalidation,
+                                        InvalidationScope::Global,
+                                    );
+                                    if selected_outcome.stop_requested {
+                                        break 'event_loop;
+                                    }
                                 }
                             }
                             MouseEventKind::ScrollUp
@@ -4012,6 +3998,10 @@ impl App {
             if self.has_pending_widget_timer_fires() {
                 self.run_due_widget_timer_callbacks(&mut pending_invalidation);
             }
+
+            // Select auto-scroll step (runtime-owned timer, see
+            // `runtime/selection.rs`).
+            self.run_select_auto_scroll_step(root, &mut pending_invalidation);
 
             let phase_started = Instant::now();
             let mut focused_help_outcome = self.dispatch_focused_help_changed(root);
@@ -4647,6 +4637,11 @@ impl App {
                 self.run_due_widget_timer_callbacks(pending);
             }
 
+            // Select auto-scroll step, as in the live loop.
+            if self.run_select_auto_scroll_step(root, pending) {
+                progressed = true;
+            }
+
             // Async task completions.
             let task_messages = self.async_tasks.drain_completed();
             if !task_messages.is_empty() {
@@ -5249,7 +5244,11 @@ impl App {
         screen_y: u16,
         pending: &mut PendingInvalidation,
     ) {
-        if let Some(target) = self.widget_at_auto(screen_x, screen_y) {
+        let target = self.widget_at_auto(screen_x, screen_y);
+        // Selection runs before the event is forwarded, as in the live loop
+        // (Python `Screen._forward_event`).
+        self.selection_on_mouse_down(target, 0, screen_x, screen_y, pending);
+        if let Some(target) = target {
             let (x, y) = self.content_local_coords_auto(target, screen_x, screen_y);
             self.click_tracker
                 .on_mouse_down(target, x, y, screen_x, screen_y, 0);
@@ -5285,6 +5284,7 @@ impl App {
         screen_y: u16,
         pending: &mut PendingInvalidation,
     ) {
+        self.selection_on_mouse_up(screen_x, screen_y, pending);
         let down_target = self.click_tracker.down_target();
         let target = self.widget_at_auto(screen_x, screen_y);
         let (x, y) = target
@@ -5354,6 +5354,13 @@ impl App {
         let mut msg_outcome =
             self.dispatch_message_queue_with_runtime(root, outcome.messages);
         self.absorb_outcome(&mut msg_outcome, pending, InvalidationScope::Global);
+
+        // Python `events.TextSelected`, as in the live loop.
+        if let Some(selected) = self.text_selected_message() {
+            let mut selected_outcome =
+                self.dispatch_message_queue_with_runtime(root, vec![selected]);
+            self.absorb_outcome(&mut selected_outcome, pending, InvalidationScope::Global);
+        }
     }
 
     /// Inject a mouse move to absolute screen `(x, y)` through the same cascade
@@ -5404,6 +5411,9 @@ impl App {
             }
         }
 
+        // Extend an in-progress text selection (live `Moved`/`Drag` arm).
+        self.selection_on_mouse_move(screen_x, screen_y, pending);
+
         // Arm/refresh the shared system tooltip for the hovered owner.
         if self.update_hover_tooltip(screen_x, screen_y) {
             pending.request_flags(crate::event::InvalidationFlags::layout());
@@ -5411,9 +5421,18 @@ impl App {
         }
 
         // Dispatch the MouseMove to the widget under the cursor (the demo-facing
-        // event: mouse01's RichLog write + ball offset both fire here).
-        if let Some(target) = self.widget_at_auto(screen_x, screen_y) {
-            let changed = self.call_on_mouse_move_auto(root, target, screen_x, screen_y, false);
+        // event: mouse01's RichLog write + ball offset both fire here). While a
+        // button is held (after `Pilot::mouse_down`) this is a drag: like the
+        // live loop it goes to the press target.
+        let down_target = self.click_tracker.down_target();
+        let is_drag = down_target.is_some();
+        let move_target = if is_drag {
+            down_target.or_else(|| self.widget_at_auto(screen_x, screen_y))
+        } else {
+            self.widget_at_auto(screen_x, screen_y)
+        };
+        if let Some(target) = move_target {
+            let changed = self.call_on_mouse_move_auto(root, target, screen_x, screen_y, is_drag);
             let (x, y) = self.content_local_coords_auto(target, screen_x, screen_y);
             let move_event = Event::MouseMove(crate::event::MouseMoveEvent {
                 target,
@@ -5431,6 +5450,62 @@ impl App {
                 pending.request_full_content();
             }
         }
+    }
+
+    /// Run one select auto-scroll step when its timer fired (or auto-scroll
+    /// just started): extend the selection, then scroll the container through
+    /// the message bus (`ScrollbarScrollTo` to the container). Returns `true`
+    /// if a step was due.
+    fn run_select_auto_scroll_step(
+        &mut self,
+        root: &mut dyn Widget,
+        pending: &mut PendingInvalidation,
+    ) -> bool {
+        if !self.take_select_auto_scroll_due() {
+            return false;
+        }
+        if let Some(scroll) = self.select_auto_scroll_step(pending) {
+            let mut outcome = self.dispatch_message_queue_with_runtime(root, vec![scroll]);
+            self.absorb_outcome(&mut outcome, pending, InvalidationScope::Global);
+            pending.request_flags(crate::event::InvalidationFlags::layout());
+            pending.request_full_content();
+        }
+        true
+    }
+
+    /// Inject a mouse press at a screen coordinate (a move to the cell, then
+    /// the press, as Python `Pilot.mouse_down` posts `MouseMove` + `MouseDown`),
+    /// then pump to idle. The button stays held until
+    /// [`App::headless_inject_mouse_up`].
+    pub(crate) fn headless_inject_mouse_down(
+        &mut self,
+        root: &mut dyn Widget,
+        screen_x: u16,
+        screen_y: u16,
+    ) -> crate::Result<()> {
+        let mut pending = PendingInvalidation::default();
+        self.with_headless_style_context(|app| {
+            app.headless_process_mouse_move(root, screen_x, screen_y, &mut pending);
+            app.headless_process_mouse_down(root, screen_x, screen_y, &mut pending);
+        });
+        self.headless_pump(root, &mut pending)
+    }
+
+    /// Inject a mouse release at a screen coordinate (a move to the cell, then
+    /// the release, as Python `Pilot.mouse_up` posts `MouseMove` + `MouseUp`),
+    /// then pump to idle.
+    pub(crate) fn headless_inject_mouse_up(
+        &mut self,
+        root: &mut dyn Widget,
+        screen_x: u16,
+        screen_y: u16,
+    ) -> crate::Result<()> {
+        let mut pending = PendingInvalidation::default();
+        self.with_headless_style_context(|app| {
+            app.headless_process_mouse_move(root, screen_x, screen_y, &mut pending);
+            app.headless_process_mouse_up(root, screen_x, screen_y, &mut pending);
+        });
+        self.headless_pump(root, &mut pending)
     }
 
     /// Headless: advance to idle without injecting input. Mirrors `pilot.pause`.
