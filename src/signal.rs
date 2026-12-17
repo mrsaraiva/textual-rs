@@ -4,6 +4,25 @@
 //! bypassing the message bus and widget tree propagation. Useful for simple
 //! cross-widget notifications where full message routing is unnecessary.
 //!
+//! Two subscription kinds mirror Python `Signal.subscribe(node, callback,
+//! immediate=...)`:
+//!
+//! - [`Signal::subscribe`] (`immediate=True`): a plain `fn(&T)` handler run
+//!   synchronously inside [`Signal::emit`].
+//! - [`Signal::subscribe_widget`] (`immediate=False`, the Python default): a
+//!   closure run against the subscriber widget with a fresh
+//!   [`WidgetCtx`](crate::event::WidgetCtx). `emit` does not run it in place;
+//!   it enqueues a deferred widget command (the same `UpdateWidget` path as
+//!   `Handle::update_via`), applied by the post-dispatch flush, so the handler
+//!   never runs under a live tree borrow (Python `node.call_next(callback,
+//!   data)`).
+//!
+//! The App-level signals (`App::theme_changed_signal`, `App::mode_change_signal`,
+//! `App::screen_change_signal`, `App::app_suspend_signal`,
+//! `App::app_resume_signal`) are `Signal`s owned by the runtime; widgets
+//! subscribe from a handler with
+//! [`WidgetCtx::subscribe_app_signal`](crate::event::WidgetCtx::subscribe_app_signal).
+//!
 //! # Example
 //!
 //! ```
@@ -19,7 +38,11 @@
 //! assert_eq!(sig.emit(&42), 1);
 //! ```
 
+use std::sync::Arc;
+
+use crate::event::WidgetCtx;
 use crate::node_id::NodeId;
+use crate::widgets::Widget;
 
 /// What a signal handler returns to control notification flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +52,10 @@ pub enum SignalResponse {
     /// Stop notifying remaining subscribers.
     Stop,
 }
+
+/// A deferred widget handler: runs against the subscriber widget (erased,
+/// downcast inside) with a fresh `WidgetCtx` during the post-dispatch flush.
+type WidgetSignalHandler<T> = Arc<dyn Fn(&mut dyn Widget, &mut WidgetCtx, &T) + Send + Sync>;
 
 /// A typed signal that widgets can subscribe to and emit.
 ///
@@ -43,9 +70,21 @@ pub struct Signal<T: Clone + Send + 'static> {
     subscribers: Vec<Subscription<T>>,
 }
 
+enum Handler<T: Clone + Send + 'static> {
+    /// Synchronous handler run inside `emit` (Python `immediate=True`).
+    Immediate(fn(&T) -> SignalResponse),
+    /// Deferred handler run against the subscriber widget by the flush
+    /// (Python `immediate=False`).
+    Widget(WidgetSignalHandler<T>),
+}
+
 struct Subscription<T: Clone + Send + 'static> {
     node: NodeId,
-    handler: fn(&T) -> SignalResponse,
+    /// Owning `WidgetTree::tree_id()` of `node`, when known. Screens own
+    /// separate trees whose slotmap keys collide, so widget subscriptions are
+    /// stamped with their tree to resolve (and clean up) against the right one.
+    tree: Option<u64>,
+    handler: Handler<T>,
 }
 
 impl<T: Clone + Send + 'static> Signal<T> {
@@ -58,10 +97,69 @@ impl<T: Clone + Send + 'static> Signal<T> {
 
     /// Subscribe a node to this signal with the given handler.
     ///
-    /// A node may subscribe multiple times (with the same or different handlers).
-    /// Each subscription is notified independently.
+    /// The handler runs synchronously inside [`emit`](Self::emit) (Python
+    /// `subscribe(node, callback, immediate=True)`). A node may subscribe
+    /// multiple times (with the same or different handlers). Each subscription
+    /// is notified independently.
     pub fn subscribe(&mut self, node: NodeId, handler: fn(&T) -> SignalResponse) {
-        self.subscribers.push(Subscription { node, handler });
+        self.subscribers.push(Subscription {
+            node,
+            tree: None,
+            handler: Handler::Immediate(handler),
+        });
+    }
+
+    /// Subscribe the widget at `node` (in the tree with id `tree`, when known)
+    /// with a handler that runs against the concrete widget `W`.
+    ///
+    /// Python `subscribe(node, callback)` (the default, non-immediate form):
+    /// [`emit`](Self::emit) enqueues a deferred widget command carrying a
+    /// clone of the payload, and the post-dispatch flush runs `f` with the
+    /// resolved `&mut W` and a fresh [`WidgetCtx`], so the handler can post
+    /// messages, request a repaint or set reactive fields like any handler.
+    /// A node that no longer resolves (unmounted, or its screen was popped)
+    /// is skipped; a node of a different concrete type logs and is skipped.
+    ///
+    /// From a widget handler use
+    /// [`WidgetCtx::subscribe_app_signal`](crate::event::WidgetCtx::subscribe_app_signal),
+    /// which fills in the node and tree.
+    pub fn subscribe_widget<W, F>(&mut self, node: NodeId, tree: Option<u64>, f: F)
+    where
+        W: Widget,
+        F: Fn(&mut W, &mut WidgetCtx, &T) + Send + Sync + 'static,
+    {
+        let handler: WidgetSignalHandler<T> =
+            Arc::new(move |widget: &mut dyn Widget, ctx: &mut WidgetCtx, value: &T| {
+                match (widget as &mut dyn std::any::Any).downcast_mut::<W>() {
+                    Some(concrete) => f(concrete, ctx, value),
+                    None => crate::debug::debug_render(&format!(
+                        "[signal] subscriber downcast miss: node is not {}",
+                        std::any::type_name::<W>()
+                    )),
+                }
+            });
+        self.subscribers.push(Subscription {
+            node,
+            tree,
+            handler: Handler::Widget(handler),
+        });
+    }
+
+    /// Remove the subscriptions of `node` that belong to the tree `tree`
+    /// (plus any unstamped subscription of `node`). Used by the runtime's
+    /// unmount cleanup, where the same slotmap key may name a live node in a
+    /// different screen tree.
+    pub(crate) fn unsubscribe_in_tree(&mut self, node: NodeId, tree: Option<u64>) {
+        self.subscribers.retain(|s| {
+            !(s.node == node && (tree.is_none() || s.tree.is_none() || s.tree == tree))
+        });
+    }
+
+    /// Keep only the subscriptions for which `keep(node, tree)` is true (the
+    /// runtime's publish-time prune of subscribers whose tree is gone, Python
+    /// `Signal.publish` dropping nodes that are no longer running).
+    pub(crate) fn retain_subscribers(&mut self, mut keep: impl FnMut(NodeId, Option<u64>) -> bool) {
+        self.subscribers.retain(|s| keep(s.node, s.tree));
     }
 
     /// Remove **all** subscriptions for the given node.
@@ -74,14 +172,36 @@ impl<T: Clone + Send + 'static> Signal<T> {
 
     /// Emit a value to all subscribers in subscription order.
     ///
+    /// Immediate handlers ([`subscribe`](Self::subscribe)) run now; widget
+    /// handlers ([`subscribe_widget`](Self::subscribe_widget)) are enqueued as
+    /// deferred widget commands for the post-dispatch flush (so emitting to
+    /// widget subscribers must happen on the UI thread).
+    ///
     /// Returns the number of subscribers that were actually notified (including
     /// the one that returned [`SignalResponse::Stop`], if any).
     pub fn emit(&self, value: &T) -> usize {
         let mut count = 0;
         for sub in &self.subscribers {
             count += 1;
-            if (sub.handler)(value) == SignalResponse::Stop {
-                break;
+            match &sub.handler {
+                Handler::Immediate(handler) => {
+                    if handler(value) == SignalResponse::Stop {
+                        break;
+                    }
+                }
+                Handler::Widget(handler) => {
+                    let handler = Arc::clone(handler);
+                    let value = value.clone();
+                    crate::runtime::commands::enqueue_widget_command(
+                        crate::runtime::commands::WidgetCommand::UpdateWidget {
+                            target: crate::runtime::commands::CommandTarget::Node {
+                                node: sub.node,
+                                tree: sub.tree,
+                            },
+                            apply: Box::new(move |widget, ctx| handler(widget, ctx, &value)),
+                        },
+                    );
+                }
             }
         }
         count

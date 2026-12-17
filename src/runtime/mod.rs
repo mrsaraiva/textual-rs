@@ -23,12 +23,16 @@ mod overlay_focus_regression;
 mod pointer_focus_regression;
 #[cfg(test)]
 mod screen_padding_click_regression;
+#[cfg(test)]
+mod signals_regression;
 mod widget_ctx;
 mod helpers;
 mod layers;
 pub mod pilot;
 mod render;
 mod routing;
+mod signals;
+pub use signals::{DEFAULT_MODE, ScreenInfo};
 mod tasks;
 mod timers;
 mod types;
@@ -842,6 +846,8 @@ pub struct App {
     modes: HashMap<String, Box<dyn Fn() -> Box<dyn crate::screen::Screen> + Send + Sync>>,
     /// The name of the currently active mode, if any.
     current_mode: Option<String>,
+    /// App-level signals (theme/suspend/resume/mode/screen changes).
+    signals: signals::AppSignals,
     /// Count of suspend-process requests observed while headless.
     ///
     /// The live `action_suspend_process` sends a real `SIGTSTP` to the current
@@ -1005,6 +1011,7 @@ impl App {
             screen_stack: ScreenStack::new(),
             modes: HashMap::new(),
             current_mode: None,
+            signals: signals::AppSignals::default(),
             check_action_fn: None,
             keymap: crate::bindings::Keymap::new(),
             bindings_clash_fn: None,
@@ -2501,6 +2508,21 @@ impl App {
             self.headless_suspend_count = self.headless_suspend_count.saturating_add(1);
             return true;
         }
+        // Python `action_suspend_process`: publish the suspend signal while
+        // still in application mode, before the terminal is released.
+        self.publish_signal(|s| &mut s.app_suspend, ());
+        let resumed = self.suspend_process_and_restore();
+        // Python publishes `app_resume_signal` when the driver reports the
+        // process is back (`Driver.SignalResume`). Here the suspend call
+        // returns once the process continues, so publish after the terminal
+        // restore (also when suspending failed, keeping the pair balanced).
+        self.publish_signal(|s| &mut s.app_resume, ());
+        resumed
+    }
+
+    /// Release the terminal, suspend the process, then restore the terminal.
+    /// The body of [`Self::action_suspend_process`] between its signals.
+    fn suspend_process_and_restore(&mut self) -> bool {
         let was_started = self.driver.started();
         if was_started && self.driver.stop().is_err() {
             self.action_notify(
@@ -3514,10 +3536,15 @@ impl App {
     /// Register (or replace) a named theme in the global catalog.
     ///
     /// Mirrors Python `App.register_theme`.
+    ///
+    /// Replacing the definition of the ACTIVE theme regenerates the live token
+    /// map (the active palette changes), so it publishes
+    /// [`App::theme_changed_signal`]. Registering any other theme does not.
     pub fn register_theme(&mut self, theme: crate::theme::NamedTheme) {
+        let replaces_active = theme.name == self.theme_name;
         // Re-registering the ACTIVE theme may change its `ansi` flag; Python's
         // `native_ansi_color` reads `current_theme.ansi` live.
-        if theme.name == self.theme_name && theme.ansi != self.theme_ansi {
+        if replaces_active && theme.ansi != self.theme_ansi {
             let native_before = self.native_ansi_color();
             self.theme_ansi = theme.ansi;
             if self.native_ansi_color() != native_before {
@@ -3525,6 +3552,9 @@ impl App {
             }
         }
         crate::theme::register_theme(theme);
+        if replaces_active {
+            self.publish_theme_changed();
+        }
     }
 
     /// Names of all registered themes, sorted (Python `App.available_themes`).
@@ -3566,6 +3596,9 @@ impl App {
         }
         let native_before = self.native_ansi_color();
         let named = crate::theme::get_theme(name);
+        // Python publishes `theme_changed_signal` from the `theme` reactive's
+        // watcher, which only fires when the value actually changes.
+        let changed = self.theme_name != name;
         self.theme_name = name.to_string();
         self.dark_mode = named.as_ref().map(|t| t.dark).unwrap_or(true);
         // Python `native_ansi_color` reads `current_theme.ansi`, and
@@ -3577,6 +3610,9 @@ impl App {
         }
         self.rebuild_base_from_active_theme();
         self.refresh_css_for_theme();
+        if changed {
+            self.publish_theme_changed();
+        }
         true
     }
 

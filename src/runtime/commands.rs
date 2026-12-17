@@ -257,7 +257,16 @@ pub(crate) enum WidgetCommand {
     ResumeTimer(u64),
     /// Stop + forget a timer by id (deferred `TimerHandle::stop`).
     StopTimer(u64),
+    /// Run a closure against the `App` during the flush, when no tree borrow
+    /// is held. Homes handler-side mutations of App-owned state that is not a
+    /// widget node, such as subscribing to an App-level
+    /// [`Signal`](crate::signal::Signal) from `on_mount`
+    /// (`WidgetCtx::subscribe_app_signal`).
+    WithApp(AppApply),
 }
+
+/// An erased closure applied to the `App` by the flush ([`WidgetCommand::WithApp`]).
+pub(crate) type AppApply = Box<dyn FnOnce(&mut App) + Send>;
 
 thread_local! {
     /// Monotonic source of widget-owned timer ids, tagged into a high range
@@ -626,6 +635,7 @@ impl App {
                 self.timers.cancel(id);
                 self.widget_timer_callbacks.remove(&id);
             }
+            WidgetCommand::WithApp(apply) => apply(self),
         }
     }
 

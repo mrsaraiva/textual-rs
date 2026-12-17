@@ -6100,6 +6100,10 @@ impl App {
                 self.run_on_node_widget(node_id, |w, ctx| w.on_mount(ctx), pending);
             } else {
                 self.purge_node_widget_timers(node_id);
+                // Drop the node's App-level signal subscriptions (Python
+                // prunes non-running subscribers on publish).
+                let tree_id = self.active_widget_tree().map(|t| t.tree_id());
+                self.signals.unsubscribe_node(node_id, tree_id);
             }
             if outcome.stop_requested || msg_outcome.stop_requested {
                 // Match the live loop's early-out: stop processing further

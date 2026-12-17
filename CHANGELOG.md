@@ -7,6 +7,31 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: App-level signals
+
+Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
+`app_resume_signal`.
+
+- **`App::theme_changed_signal()`** (`Signal<NamedTheme>`) publishes the new
+  theme when `set_theme_by_name` switches to a different theme, or when
+  `register_theme` replaces the active theme's definition (which regenerates
+  the live palette). Re-setting the active theme publishes nothing, as the
+  Python `theme` reactive does not fire.
+- **`App::app_suspend_signal()` / `App::app_resume_signal()`** (`Signal<()>`)
+  bracket `action_suspend_process`: suspend before the terminal is released,
+  resume after it is restored. Headless runs do not suspend and publish
+  neither.
+- **`Signal::subscribe_widget`** adds Python's default (non-immediate)
+  subscription: the handler runs against the subscriber widget with a fresh
+  `WidgetCtx`, delivered through a deferred `UpdateWidget` command, never
+  under a live tree borrow. `Signal::subscribe` keeps the synchronous `fn`
+  form (`immediate=True`).
+- **`WidgetCtx::subscribe_app_signal(App::theme_changed_signal, handler)`** and
+  `unsubscribe_app_signal` subscribe a widget from a handler (typically
+  `on_mount`) through a new deferred `WithApp` widget command. A widget's
+  subscriptions are dropped when it unmounts and pruned at publish time when
+  its screen is gone.
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and
