@@ -80,6 +80,52 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
   subscriptions are dropped when it unmounts and pruned at publish time when
   its screen is gone.
 
+### Added: `NO_COLOR` support (Python `App.no_color`)
+
+- Setting `NO_COLOR` (any value) now enables the `:nocolor` pseudo-class and
+  Python's line filter: in native-ANSI mode `NoColor` (every cell gets the
+  terminal default fg and bg), otherwise `Monochrome` (each color becomes
+  its gray, `round(0.2126 r + 0.7152 g + 0.0722 b)`). `TEXTUAL_APP_NOCOLOR=1`
+  still works.
+- `App::set_css_runtime_pseudos` restyles and repaints when `nocolor`
+  changes. The filter follows the live native-ANSI mode (Python picks it once
+  at startup).
+
+### Fixed: native ANSI mode emits CSS `ansi_*` colors as ANSI (Python `Color.ansi`)
+
+- **`style::Color` carries an ANSI tag** (`pub ansi: Option<AnsiColor>`,
+  Python `Color.ansi`): `ansi_blue` .. `ansi_bright_white` parse to
+  `Color::ansi_standard(n)` (their usual RGB plus the tag) and `ansi_default`
+  to `Color::ansi_default()` (still transparent RGBA). **Breaking:** struct
+  literals of `Color` need the new field (use `Color::rgb`/`rgba_f`).
+- In native-ANSI mode (`App::native_ansi_color`) tagged colors are emitted
+  natively: SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49
+  for `ansi_default`. An ANSI color wins the blend it is the top color of, as
+  in Python (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
+  default even over a painted parent), and `tint` leaves ANSI colors alone.
+- Truecolor output is unchanged: the tag never alters RGB or alpha math and
+  is only read at emission in native mode.
+- ANSI themes (`ansi-dark`, `ansi-light`) now generate their tokens with a
+  port of Python `ColorSystem._generate_ansi` (`$primary` is `ansi_blue`,
+  `$text`/`$foreground` are `ansi_default`, `$surface`/`$panel` are
+  transparent, shades repeat the base color) instead of the truecolor
+  generator's LAB shades.
+
+### Added: `Screen::compose_children`
+
+- **`Screen::compose_children()`** composes children directly under the
+  screen node, the Rust equivalent of Python `Screen.compose`. Before, a
+  screen could only mount a single `compose()` body widget, and ports gave
+  that body the screen's CSS type so `MyScreen > Label` would match. Screen
+  rules then applied twice: in `guide/screens/questions01` the screen's
+  `layout: grid; grid-size: 2 2` ran on both the screen and the body, so the
+  `width: 1fr` Buttons were 26 cells wide instead of filling their 56-cell
+  column. `questions01` now uses `compose_children` and matches Python
+  cell-for-cell (its `pty_interactive` case is no longer ignored).
+- `Screen::compose()` now has a default (an empty body) and is still used
+  when `compose_children` is not overridden, so existing screens are
+  unchanged.
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and

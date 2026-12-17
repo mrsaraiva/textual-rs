@@ -1353,6 +1353,9 @@ pub(crate) fn render_widget_with_meta<W: Widget + ?Sized>(
     // rendered widget line (`_styles_cache.render_line`): ANSI-indexed colors
     // (e.g. from rich renderables) become their truecolor theme equivalents.
     let segments = crate::css::apply_ansi_truecolor_to_segments(segments);
+    // Then the `NO_COLOR` filter (`NoColor` / `Monochrome`), as Python appends
+    // it after `ANSIToTruecolor`.
+    let segments = crate::css::apply_no_color_to_segments(segments);
     tag_widget_meta(node_id, segments)
 }
 

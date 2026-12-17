@@ -1,11 +1,73 @@
 use std::time::Duration;
 
+/// An ANSI color a [`Color`] stands for, mirroring Python Textual's
+/// `Color.ansi` (`-1` for the terminal default, `0..=15` for the 16 system
+/// colors).
+///
+/// The tag is emission metadata: blending and every RGB/alpha computation use
+/// the color's `r`/`g`/`b`/`a`, exactly as for an untagged color. Only in
+/// native-ANSI mode (`App::native_ansi_color`) is a tagged color emitted as an
+/// ANSI SGR color (30-37/90-97 fg, 40-47/100-107 bg, 39/49 for the default)
+/// instead of its RGB value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnsiColor {
+    /// The terminal's default foreground/background (`ansi_default`).
+    Default,
+    /// One of the 16 system colors (`ansi_black` = 0 .. `ansi_bright_white` = 15).
+    Standard(u8),
+}
+
+/// RGB values of the 16 `ansi_*` color names (Python `COLOR_NAME_TO_RGB`),
+/// indexed by ANSI number.
+const ANSI_NAME_RGB: [(u8, u8, u8); 16] = [
+    (0x00, 0x00, 0x00),
+    (0x80, 0x00, 0x00),
+    (0x00, 0x80, 0x00),
+    (0x80, 0x80, 0x00),
+    (0x00, 0x00, 0x80),
+    (0x80, 0x00, 0x80),
+    (0x00, 0x80, 0x80),
+    (0xc0, 0xc0, 0xc0),
+    (0x80, 0x80, 0x80),
+    (0xff, 0x00, 0x00),
+    (0x00, 0xff, 0x00),
+    (0xff, 0xff, 0x00),
+    (0x00, 0x00, 0xff),
+    (0xff, 0x00, 0xff),
+    (0x00, 0xff, 0xff),
+    (0xff, 0xff, 0xff),
+];
+
+/// The 16 `ansi_*` color name suffixes in ANSI order (Python `ANSI_COLORS`).
+const ANSI_COLOR_NAMES: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "bright_black",
+    "bright_red",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+    "bright_magenta",
+    "bright_cyan",
+    "bright_white",
+];
+
 /// An RGBA color. `r`/`g`/`b` are 8-bit channels; `a` (alpha) is a float in
 /// `[0.0, 1.0]`, mirroring Python Textual's `Color` where alpha is a float.
 ///
 /// Keeping alpha as a float (rather than a u8) is load-bearing for color parity:
 /// `background: red 10%` must blend with factor exactly `0.1`, not the quantized
 /// `round(0.1*255)/255 = 0.10196`, which drifts a composited channel by one.
+///
+/// `ansi` records the ANSI color an `ansi_*` CSS name stands for (Python
+/// `Color.ansi`); see [`AnsiColor`]. It never changes the RGB/alpha math, so
+/// truecolor output does not depend on it.
 ///
 /// `Eq`/`Hash` are implemented manually over the alpha bit pattern so `Color`
 /// (and the structs that embed it, e.g. `Tint`) keep deriving `Eq`/`Hash`. Alpha
@@ -17,6 +79,8 @@ pub struct Color {
     pub g: u8,
     pub b: u8,
     pub a: f32,
+    /// The ANSI color this stands for, if it was written as an `ansi_*` name.
+    pub ansi: Option<AnsiColor>,
 }
 
 impl Eq for Color {}
@@ -27,12 +91,61 @@ impl std::hash::Hash for Color {
         self.g.hash(state);
         self.b.hash(state);
         self.a.to_bits().hash(state);
+        self.ansi.hash(state);
     }
 }
 
 impl Color {
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b, a: 1.0 }
+        Self {
+            r,
+            g,
+            b,
+            a: 1.0,
+            ansi: None,
+        }
+    }
+
+    /// The `ansi_*` system color `index` (0..=15): its `COLOR_NAME_TO_RGB`
+    /// value, tagged so native-ANSI mode emits it as an SGR color (Python
+    /// `Color.parse("ansi_blue")`). Indices above 15 clamp to 15.
+    pub const fn ansi_standard(index: u8) -> Self {
+        let index = if index > 15 { 15 } else { index };
+        let (r, g, b) = ANSI_NAME_RGB[index as usize];
+        Self {
+            r,
+            g,
+            b,
+            a: 1.0,
+            ansi: Some(AnsiColor::Standard(index)),
+        }
+    }
+
+    /// `ansi_default`: the terminal default color.
+    ///
+    /// It keeps the fully transparent RGBA it always had, so in truecolor mode
+    /// it composes exactly as before (the surface below shows through). In
+    /// native-ANSI mode it is an opaque terminal default (SGR 39/49), as in
+    /// Python where `ansi_default` wins any blend it is the top color of.
+    pub const fn ansi_default() -> Self {
+        Self {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0.0,
+            ansi: Some(AnsiColor::Default),
+        }
+    }
+
+    /// This color with its alpha forced opaque, keeping its RGB and ANSI tag.
+    fn opaque(self) -> Self {
+        Self { a: 1.0, ..self }
+    }
+
+    /// Whether this color is emitted as a native ANSI color right now: it
+    /// carries an ANSI tag and the current render runs in native-ANSI mode.
+    pub(crate) fn emits_native_ansi(self) -> bool {
+        self.ansi.is_some() && crate::css::native_ansi_active()
     }
 
     /// Construct from 8-bit RGBA, where `a` is the legacy 0..=255 alpha. Prefer
@@ -43,6 +156,7 @@ impl Color {
             g,
             b,
             a: a as f32 / 255.0,
+            ansi: None,
         }
     }
 
@@ -53,6 +167,7 @@ impl Color {
             g,
             b,
             a: a.clamp(0.0, 1.0),
+            ansi: None,
         }
     }
 
@@ -62,6 +177,13 @@ impl Color {
         (self.a.clamp(0.0, 1.0) * 255.0).round() as u8
     }
 
+    /// This color with a new alpha, keeping any ANSI tag.
+    ///
+    /// The CSS `<color> <percent>` form maps here; Python applies it with
+    /// `Color.multiply_alpha`, which leaves an ANSI color untouched. Keeping
+    /// the tag reproduces that in native-ANSI mode (`ansi_blue 50%` is still
+    /// ANSI blue, see [`Color::flatten_over`]), while truecolor blends the RGB
+    /// value at the new alpha as before.
     pub fn with_alpha(self, alpha: f32) -> Self {
         Self {
             a: alpha.clamp(0.0, 1.0),
@@ -136,7 +258,20 @@ impl Color {
         None
     }
 
+    /// The rich color to emit for this color, ignoring alpha.
+    ///
+    /// In native-ANSI mode an `ansi_*` color is emitted natively
+    /// (`SimpleColor::Standard` / `SimpleColor::Default`, Python
+    /// `Color.rich_color`); otherwise, and always for untagged colors, this is
+    /// the RGB value, so truecolor output is unaffected by the tag.
     pub fn to_simple_opaque(self) -> rich_rs::SimpleColor {
+        if self.emits_native_ansi() {
+            match self.ansi {
+                Some(AnsiColor::Standard(n)) => return rich_rs::SimpleColor::Standard(n),
+                Some(AnsiColor::Default) => return rich_rs::SimpleColor::Default,
+                None => {}
+            }
+        }
         rich_rs::SimpleColor::Rgb {
             r: self.r,
             g: self.g,
@@ -150,7 +285,13 @@ impl Color {
     /// Use this instead of `with_alpha(f).flatten_over()` when the alpha is known
     /// as a float — it avoids the u8 alpha quantization that drifts the result by
     /// one (e.g. `auto`/contrast text at 87%).
+    ///
+    /// In native-ANSI mode an `ansi_*` `self` is returned as is (opaque):
+    /// Python `under.blend(self, ..)` returns an ANSI destination unblended.
     pub fn blend_over_float(self, under: Color, factor: f32) -> Color {
+        if self.emits_native_ansi() {
+            return self.opaque();
+        }
         let factor = factor.clamp(0.0, 1.0);
         let mix = |o: u8, u: u8| -> u8 {
             (u as f32 + (o as f32 - u as f32) * factor).clamp(0.0, 255.0) as u8
@@ -166,15 +307,29 @@ impl Color {
     /// Python `Color.clamped` — channels are already `u8` (in-range); only alpha
     /// can drift, so clamp it to `[0,1]`.
     pub fn clamped(self) -> Color {
-        Color::rgba_f(self.r, self.g, self.b, self.a.clamp(0.0, 1.0))
+        Color {
+            a: self.a.clamp(0.0, 1.0),
+            ..self
+        }
     }
 
+    /// Composite `self` over `under` into an opaque color (Python
+    /// `under + self`).
+    ///
+    /// The RGB result never depends on ANSI tags. Tags ride along when one
+    /// side passes through unchanged (an opaque `self`, or a fully transparent
+    /// `self` over `under`). In native-ANSI mode an `ansi_*` `self` wins
+    /// outright, `ansi_default` included, as Python's `blend` returns an ANSI
+    /// destination unblended.
     pub fn flatten_over(self, under: Color) -> Color {
+        if self.emits_native_ansi() {
+            return self.opaque();
+        }
         if self.a >= 1.0 {
-            return Color::rgb(self.r, self.g, self.b);
+            return self.opaque();
         }
         if self.a <= 0.0 {
-            return Color::rgb(under.r, under.g, under.b);
+            return under.opaque();
         }
         // Python `under + self` == `under.blend(self, factor=self.a)`:
         // `int(u + (o - u) * a)` per channel, computed in float and TRUNCATED.
@@ -353,28 +508,19 @@ pub fn parse_color_like(value: &str) -> Option<Color> {
     None
 }
 
+/// Python `Color.parse` for `ansi_*` names: `ansi_default` is the terminal
+/// default ([`Color::ansi_default`]), the 16 system names keep their
+/// `COLOR_NAME_TO_RGB` value plus an ANSI tag ([`Color::ansi_standard`]).
 fn parse_textual_ansi_color_name(value: &str) -> Option<Color> {
-    match value.to_ascii_lowercase().as_str() {
-        // Textual uses ansi_default to mean terminal default; in composition terms this is transparent.
-        "ansi_default" => Some(Color::rgba(0, 0, 0, 0)),
-        "ansi_black" => Some(Color::rgb(0x00, 0x00, 0x00)),
-        "ansi_red" => Some(Color::rgb(0x80, 0x00, 0x00)),
-        "ansi_green" => Some(Color::rgb(0x00, 0x80, 0x00)),
-        "ansi_yellow" => Some(Color::rgb(0x80, 0x80, 0x00)),
-        "ansi_blue" => Some(Color::rgb(0x00, 0x00, 0x80)),
-        "ansi_magenta" => Some(Color::rgb(0x80, 0x00, 0x80)),
-        "ansi_cyan" => Some(Color::rgb(0x00, 0x80, 0x80)),
-        "ansi_white" => Some(Color::rgb(0xc0, 0xc0, 0xc0)),
-        "ansi_bright_black" => Some(Color::rgb(0x80, 0x80, 0x80)),
-        "ansi_bright_red" => Some(Color::rgb(0xff, 0x00, 0x00)),
-        "ansi_bright_green" => Some(Color::rgb(0x00, 0xff, 0x00)),
-        "ansi_bright_yellow" => Some(Color::rgb(0xff, 0xff, 0x00)),
-        "ansi_bright_blue" => Some(Color::rgb(0x00, 0x00, 0xff)),
-        "ansi_bright_magenta" => Some(Color::rgb(0xff, 0x00, 0xff)),
-        "ansi_bright_cyan" => Some(Color::rgb(0x00, 0xff, 0xff)),
-        "ansi_bright_white" => Some(Color::rgb(0xff, 0xff, 0xff)),
-        _ => None,
+    let lower = value.to_ascii_lowercase();
+    let name = lower.strip_prefix("ansi_")?;
+    if name == "default" {
+        return Some(Color::ansi_default());
     }
+    ANSI_COLOR_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+        .map(|index| Color::ansi_standard(index as u8))
 }
 
 /// CSS / W3C named colors (Textual `COLOR_NAME_TO_RGB`, web keywords).
@@ -3674,8 +3820,108 @@ mod tests {
         // Case-insensitive; extended keywords resolve too.
         assert_eq!(parse_color_like("White"), Some(Color::rgb(255, 255, 255)));
         assert_eq!(parse_color_like("rebeccapurple"), Some(Color::rgb(102, 51, 153)));
-        // `ansi_*` names keep the terminal-palette values (handled separately).
-        assert_eq!(parse_color_like("ansi_white"), Some(Color::rgb(192, 192, 192)));
+        // `ansi_*` names keep the terminal-palette values (handled separately),
+        // tagged as ANSI colors.
+        let ansi_white = parse_color_like("ansi_white").unwrap();
+        assert_eq!((ansi_white.r, ansi_white.g, ansi_white.b), (192, 192, 192));
+        assert_eq!(ansi_white, Color::ansi_standard(7));
+    }
+
+    #[test]
+    fn ansi_names_parse_to_tagged_colors() {
+        assert_eq!(
+            parse_color_like("ansi_blue"),
+            Some(Color {
+                ansi: Some(AnsiColor::Standard(4)),
+                ..Color::rgb(0, 0, 128)
+            })
+        );
+        assert_eq!(
+            parse_color_like("ANSI_Bright_Red"),
+            Some(Color::ansi_standard(9))
+        );
+        // `ansi_default` keeps its transparent RGBA (truecolor composition).
+        let default = parse_color_like("ansi_default").unwrap();
+        assert_eq!((default.r, default.g, default.b, default.a), (0, 0, 0, 0.0));
+        assert_eq!(default.ansi, Some(AnsiColor::Default));
+        assert_eq!(parse_color_like("ansi_purple"), None);
+    }
+
+    fn with_native_ansi<T>(native: bool, f: impl FnOnce() -> T) -> T {
+        let _guard = crate::css::set_app_runtime_pseudos(crate::css::AppRuntimePseudos {
+            ansi: native,
+            ..Default::default()
+        });
+        f()
+    }
+
+    #[test]
+    fn ansi_tag_never_changes_truecolor_math() {
+        with_native_ansi(false, || {
+            let blue = Color::ansi_standard(4);
+            let under = Color::rgb(18, 18, 18);
+            let plain = Color::rgb(0, 0, 128);
+            assert_eq!(blue.to_simple_opaque(), plain.to_simple_opaque());
+            for alpha in [0.0, 0.3, 0.5, 1.0] {
+                let tagged = blue.with_alpha(alpha).flatten_over(under);
+                let untagged = plain.with_alpha(alpha).flatten_over(under);
+                assert_eq!(
+                    (tagged.r, tagged.g, tagged.b, tagged.a),
+                    (untagged.r, untagged.g, untagged.b, untagged.a),
+                    "alpha {alpha}"
+                );
+            }
+            // `ansi_default` is transparent: the surface shows through.
+            let flat = Color::ansi_default().flatten_over(under);
+            assert_eq!((flat.r, flat.g, flat.b), (18, 18, 18));
+            assert_eq!(
+                Color::ansi_default().flatten_over(under).to_simple_opaque(),
+                rich_rs::SimpleColor::Rgb { r: 18, g: 18, b: 18 }
+            );
+        });
+    }
+
+    #[test]
+    fn native_mode_emits_and_keeps_ansi_colors() {
+        with_native_ansi(true, || {
+            let under = Color::rgb(18, 18, 18);
+            assert_eq!(
+                Color::ansi_standard(4).to_simple_opaque(),
+                rich_rs::SimpleColor::Standard(4)
+            );
+            // An ANSI top color wins the blend (Python `blend` returns an ANSI
+            // destination), even when translucent or `ansi_default`.
+            assert_eq!(
+                Color::ansi_standard(4)
+                    .with_alpha(0.5)
+                    .flatten_over(under)
+                    .to_simple_opaque(),
+                rich_rs::SimpleColor::Standard(4)
+            );
+            assert_eq!(
+                Color::ansi_default().flatten_over(under).to_simple_opaque(),
+                rich_rs::SimpleColor::Default
+            );
+            // A transparent top color passes an ANSI surface through.
+            assert_eq!(
+                Color::rgba(0, 0, 0, 0)
+                    .flatten_over(Color::ansi_standard(2))
+                    .to_simple_opaque(),
+                rich_rs::SimpleColor::Standard(2)
+            );
+            // A translucent RGB color over an ANSI surface blends its RGB value
+            // (Python: the base's r/g/b), producing a plain RGB color.
+            let blended = Color::rgb(255, 255, 255)
+                .with_alpha(0.5)
+                .flatten_over(Color::ansi_standard(4));
+            assert_eq!(blended.ansi, None);
+            assert_eq!((blended.r, blended.g, blended.b), (127, 127, 191));
+            // Untagged colors are unaffected by native mode.
+            assert_eq!(
+                Color::rgb(0, 0, 128).to_simple_opaque(),
+                rich_rs::SimpleColor::Rgb { r: 0, g: 0, b: 128 }
+            );
+        });
     }
 
     #[test]
