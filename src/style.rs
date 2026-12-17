@@ -1488,34 +1488,44 @@ pub struct TextStyleFlags {
     pub strike: bool,
 }
 
+/// A single text-style flag word (Python `VALID_STYLE_FLAGS`, plus the
+/// `strikethrough` spelling). `$variables` are expanded beforehand by
+/// [`expand_text_style_variables`].
 pub(crate) fn resolve_text_style_token_flags(token: &str) -> Option<TextStyleFlags> {
-    // Text-style token defaults from Textual design/theme values.
     let mut flags = TextStyleFlags::default();
     match token {
-        "bold" => flags.bold = true,
+        "bold" | "b" => flags.bold = true,
         "dim" => flags.dim = true,
-        "italic" => flags.italic = true,
-        "underline" => flags.underline = true,
+        "italic" | "i" => flags.italic = true,
+        "underline" | "u" => flags.underline = true,
         "reverse" => flags.reverse = true,
         "strike" | "strikethrough" => flags.strike = true,
-        "$link-style" => flags.underline = true,
-        "$link-style-hover" => flags.bold = true,
-        "$button-focus-text-style" => {
-            flags.bold = true;
-            flags.reverse = true;
-        }
-        "$block-cursor-text-style" => flags.bold = true,
-        "$block-cursor-blurred-text-style" => {}
-        "$input-cursor-text-style" => {}
-        "$markdown-h1-text-style" => flags.bold = true,
-        "$markdown-h2-text-style" => flags.underline = true,
-        "$markdown-h3-text-style" => flags.bold = true,
-        "$markdown-h4-text-style" => flags.italic = true,
-        "$markdown-h5-text-style" => flags.italic = true,
-        "$markdown-h6-text-style" => flags.dim = true,
         _ => return None,
     }
     Some(flags)
+}
+
+/// Substitute the active theme's text-style variables (`$block-cursor-text-style`,
+/// `$button-focus-text-style`, `$link-style`, ...) in a style-flags value, as
+/// Python substitutes CSS variables before parsing `text-style`. The values
+/// come from the theme (`NamedTheme::generate_text_styles`), so ANSI themes
+/// and per-theme `variables` apply. Unknown variables are left in place.
+pub(crate) fn expand_text_style_variables(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains('$') {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let expanded: Vec<String> = value
+        .split([' ', ',', '|'])
+        .filter(|token| !token.trim().is_empty())
+        .map(|token| {
+            let token = token.trim();
+            token
+                .strip_prefix('$')
+                .and_then(crate::theme::active_text_style)
+                .unwrap_or_else(|| token.to_string())
+        })
+        .collect();
+    std::borrow::Cow::Owned(expanded.join(" "))
 }
 
 /// Hatch fill pattern: a character repeated as background fill with a color.

@@ -87,7 +87,68 @@ impl NamedTheme {
             generate_tokens(self)
         }
     }
+
+    /// Generate the text-style variables for this theme (`$block-cursor-text-style`,
+    /// `$button-focus-text-style`, `$link-style`, ...), as style-flag strings.
+    ///
+    /// Python keeps these in the same `ColorSystem.generate` map as the colors:
+    /// `_generate_ansi` for ANSI themes and `_generate` otherwise supply the
+    /// defaults, and the theme's `variables` override them (Python `get(name,
+    /// default)` / `colors.update(self.variables)`).
+    pub fn generate_text_styles(&self) -> HashMap<String, String> {
+        let defaults = if self.ansi {
+            &ANSI_TEXT_STYLE_DEFAULTS
+        } else {
+            &TEXT_STYLE_DEFAULTS
+        };
+        let mut styles: HashMap<String, String> = defaults
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        for (name, value) in &self.variables {
+            if styles.contains_key(name) || name.ends_with("-text-style") {
+                styles.insert(name.clone(), value.trim().to_string());
+            }
+        }
+        styles
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Text-style variables (the non-color half of ColorSystem.generate)
+// ---------------------------------------------------------------------------
+
+/// Text-style defaults of the truecolor generator (`ColorSystem._generate`).
+const TEXT_STYLE_DEFAULTS: [(&str, &str); 12] = [
+    ("block-cursor-text-style", "bold"),
+    ("block-cursor-blurred-text-style", "none"),
+    ("link-style", "underline"),
+    ("link-style-hover", "bold"),
+    ("input-cursor-text-style", "none"),
+    ("markdown-h1-text-style", "bold"),
+    ("markdown-h2-text-style", "underline"),
+    ("markdown-h3-text-style", "bold"),
+    ("markdown-h4-text-style", "italic"),
+    ("markdown-h5-text-style", "italic"),
+    ("markdown-h6-text-style", "dim"),
+    ("button-focus-text-style", "b reverse"),
+];
+
+/// Text-style entries of `ColorSystem._generate_ansi` (ANSI themes).
+const ANSI_TEXT_STYLE_DEFAULTS: [(&str, &str); 12] = [
+    ("block-cursor-text-style", "bold"),
+    ("block-cursor-blurred-text-style", "none"),
+    ("link-style", "underline"),
+    ("link-style-hover", "not underline"),
+    ("input-cursor-text-style", "reverse"),
+    ("markdown-h1-text-style", "bold"),
+    ("markdown-h2-text-style", "underline"),
+    ("markdown-h3-text-style", "none"),
+    ("markdown-h4-text-style", "bold"),
+    ("markdown-h5-text-style", "none"),
+    ("markdown-h6-text-style", "underline"),
+    ("button-focus-text-style", "b reverse"),
+];
 
 // ---------------------------------------------------------------------------
 // ANSI token generation (port of ColorSystem._generate_ansi)
@@ -608,6 +669,9 @@ struct Registry {
     active: Option<String>,
     /// Generated token map for the active theme (empty when default is active).
     active_tokens: HashMap<String, Color>,
+    /// Text-style variables of the active theme (`textual-dark` when the
+    /// default path is active).
+    active_text_styles: HashMap<String, String>,
 }
 
 /// Monotonic counter bumped every time the active design-token map changes
@@ -633,10 +697,15 @@ fn registry() -> &'static Mutex<Registry> {
         for theme in builtin_themes() {
             themes.insert(theme.name.clone(), theme);
         }
+        let active_text_styles = themes
+            .get("textual-dark")
+            .map(NamedTheme::generate_text_styles)
+            .unwrap_or_default();
         Mutex::new(Registry {
             themes,
             active: None,
             active_tokens: HashMap::new(),
+            active_text_styles,
         })
     })
 }
@@ -648,8 +717,15 @@ pub fn register_theme(theme: NamedTheme) {
     reg.themes.insert(name.clone(), theme);
     // If the replaced theme is currently active, regenerate its tokens.
     if reg.active.as_deref() == Some(name.as_str()) {
-        let regenerated = reg.themes.get(&name).unwrap().generate();
+        let theme = reg.themes.get(&name).unwrap();
+        let (regenerated, text_styles) = (theme.generate(), theme.generate_text_styles());
         reg.active_tokens = regenerated;
+        reg.active_text_styles = text_styles;
+        bump_theme_generation();
+    } else if reg.active.is_none() && name == "textual-dark" {
+        // The default color path keeps its hand-tuned table; only the
+        // text-style variables follow the replaced theme.
+        reg.active_text_styles = reg.themes.get(&name).unwrap().generate_text_styles();
         bump_theme_generation();
     }
 }
@@ -702,8 +778,16 @@ pub fn set_active_theme(name: &str) -> bool {
         reg.active = Some(name.to_string());
         reg.active_tokens = theme.generate();
     }
+    reg.active_text_styles = theme.generate_text_styles();
     bump_theme_generation();
     true
+}
+
+/// The active theme's value for a text-style variable (`name` without the
+/// `$`, e.g. `button-focus-text-style`), such as `"b reverse"` or `"none"`.
+pub(crate) fn active_text_style(name: &str) -> Option<String> {
+    let reg = registry().lock().unwrap();
+    reg.active_text_styles.get(name).cloned()
 }
 
 /// Resolve a design token (e.g. `primary`, `text-error`) against the active
@@ -1221,6 +1305,35 @@ mod tests {
         assert_eq!(light["scrollbar-background"], Color::ansi_standard(7));
         assert_eq!(light["block-hover-background"], Color::ansi_standard(7));
         assert_eq!(light["screen-selection-foreground"], Color::ansi_standard(15));
+    }
+
+    fn text_style(theme: &str, name: &str) -> String {
+        get_theme(theme).unwrap().generate_text_styles()[name].clone()
+    }
+
+    #[test]
+    fn ansi_themes_use_generate_ansi_text_styles() {
+        // Python `_generate_ansi` text-style entries, then `Theme.variables`.
+        assert_eq!(text_style("ansi-dark", "button-focus-text-style"), "b reverse");
+        assert_eq!(text_style("ansi-dark", "block-cursor-text-style"), "bold");
+        assert_eq!(text_style("ansi-dark", "link-style-hover"), "not underline");
+        assert_eq!(text_style("ansi-dark", "markdown-h3-text-style"), "none");
+        assert_eq!(text_style("ansi-dark", "markdown-h4-text-style"), "bold");
+        assert_eq!(text_style("ansi-dark", "markdown-h6-text-style"), "underline");
+        // `ansi-dark` overrides the `_generate_ansi` "reverse" with "none";
+        // `ansi-light` sets "reverse" explicitly.
+        assert_eq!(text_style("ansi-dark", "input-cursor-text-style"), "none");
+        assert_eq!(text_style("ansi-light", "input-cursor-text-style"), "reverse");
+    }
+
+    #[test]
+    fn theme_variables_override_text_style_defaults() {
+        // nord: `block-cursor-text-style: none`, `button-focus-text-style: reverse`.
+        assert_eq!(text_style("nord", "block-cursor-text-style"), "none");
+        assert_eq!(text_style("nord", "button-focus-text-style"), "reverse");
+        assert_eq!(text_style("textual-dark", "block-cursor-text-style"), "bold");
+        assert_eq!(text_style("textual-dark", "button-focus-text-style"), "b reverse");
+        assert_eq!(text_style("textual-dark", "input-cursor-text-style"), "none");
     }
 
     #[test]

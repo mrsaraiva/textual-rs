@@ -7,6 +7,21 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: text-style variables come from the active theme
+
+- `$block-cursor-text-style`, `$button-focus-text-style`,
+  `$input-cursor-text-style`, `$link-style`, `$link-style-hover` and
+  `$markdown-h1-text-style` .. `$markdown-h6-text-style` now resolve from the
+  active theme (`NamedTheme::generate_text_styles`), the text-style half of
+  Python's `ColorSystem.generate`. ANSI themes use the `_generate_ansi`
+  values (for example `link-style-hover: not underline`, `markdown-h3`
+  `none`, and `input-cursor-text-style: reverse` in `ansi-light`), and every
+  theme's `variables` override the defaults (nord and the other themes that
+  set `block-cursor-text-style: none` or `button-focus-text-style: reverse`).
+  Before, a fixed table ignored the theme.
+- Style-flag values accept Python's `b`, `i` and `u` abbreviations
+  (`text-style: b reverse`).
+
 ### Fixed: `App::set_theme_by_name` repaints on its own
 
 - A theme switch now forces a full restyle, relayout and repaint, like

@@ -117,9 +117,6 @@ Non-blocking items noted during the 1.1.0 release:
 
 Added during the 1.2 upstream sync (2026-12-16):
 
-- **ANSI theme text-style variables:** `generate_ansi_tokens` ports the color half of Python's
-  `_generate_ansi`; its text-style entries (`button-focus-text-style: b reverse`,
-  `input-cursor-text-style`, ...) are not applied yet.
 - **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
   table-of-contents update when appended headings change (Python does).
 - **Parallel lib tests are flaky:** `cargo test --lib` with default threads fails 2 to 9
