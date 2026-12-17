@@ -271,7 +271,10 @@ impl WorkerRegistry {
         self.set_running(id);
 
         let completion_tx = self.completion_tx.clone();
+        // The job inherits the spawning app's `call_from_thread` bridge.
+        let bridge = crate::runtime::UiBridgeHandle::capture();
         std::thread::spawn(move || {
+            bridge.install();
             if token.is_cancelled() {
                 let _ = completion_tx.send(WorkerCompletion {
                     id,

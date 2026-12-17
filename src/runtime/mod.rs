@@ -86,7 +86,7 @@ use std::time::{Duration, Instant};
 use tasks::AsyncTaskRuntime;
 pub use tasks::CallFromThreadError;
 pub use tasks::PushScreenWaitError;
-pub(crate) use tasks::{post_from_thread, ui_thread_running};
+pub(crate) use tasks::{UiBridgeHandle, post_from_thread, ui_thread_running};
 use timers::{TimerCallback, TimerRuntime};
 use types::{
     AppNotification, BindingHintEntry, DEFAULT_NOTIFICATION_TIMEOUT, HitTestMap, PendingInvalidation,
@@ -860,10 +860,10 @@ pub struct App {
     headless_tick: u64,
     /// Whether the headless pump has registered this thread as the UI thread.
     ///
-    /// Done lazily — only when the first worker is spawned headless — so that the
-    /// (process-global) `call_from_thread` bridge is left untouched by worker-free
-    /// `run_test` runs, which would otherwise contend with other tests sharing
-    /// the singleton. Unregistered in `headless_finish`.
+    /// Done lazily, only when the first worker is spawned headless. The bridge
+    /// is per app (thread-local on this thread, inherited by the workers it
+    /// spawns), so parallel `run_test`s do not share it. Unregistered in
+    /// `headless_finish`.
     headless_ui_thread_registered: bool,
     /// Opt-in: deliver the per-frame widget tick (`Widget::on_tick`) to
     /// inactive screens too: the app-root tree under a pushed screen stack

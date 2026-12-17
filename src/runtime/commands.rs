@@ -290,10 +290,10 @@ thread_local! {
 /// route their side effects through the worker channel instead (a worker that
 /// enqueued here would push onto its *own* thread-local queue, which the UI
 /// thread never drains — the command would be silently lost). The debug assert
-/// catches that misuse while a live event loop is running.
+/// catches that misuse on runtime-spawned worker threads of a running app.
 pub(crate) fn enqueue_widget_command(cmd: WidgetCommand) {
     debug_assert!(
-        !crate::runtime::tasks::ui_thread_running() || crate::runtime::tasks::is_ui_thread(),
+        !crate::runtime::tasks::is_running_worker_thread(),
         "WidgetCommand enqueued off the UI thread; workers must use the worker channel"
     );
     RUNTIME_COMMAND_QUEUE.with(|queue| queue.borrow_mut().push(cmd));
