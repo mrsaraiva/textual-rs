@@ -188,9 +188,10 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
 - **`TEXTUAL_DISABLE_KITTY_KEY=1`** turns kitty keyboard protocol support off
   entirely, as in Python Textual. It overrides `KeyboardProtocol::On` and
   `TEXTUAL_KEYBOARD_PROTOCOL`.
-- **Support detection:** `KeyboardProtocol::Auto` (what `App` uses) now queries
-  the terminal (`CSI ? u` + `CSI c`) and pushes the enhancement flags only when
-  the terminal answers the kitty query. Before, Auto always pushed them.
+- **No support query:** `KeyboardProtocol::Auto` (what `App` uses) pushes the
+  disambiguate flag at startup without querying the terminal first, as Python
+  does. Terminals without the kitty protocol ignore the push, and no startup
+  time is spent waiting for a reply that may never come.
 - **`TEXTUAL_KEYBOARD_PROTOCOL=all`** (opt-in) also requests "report all keys
   as escape codes" plus "report alternate keys". Modifier-only presses are then
   reported as `left_shift`, `right_alt` and so on, with no text. Key

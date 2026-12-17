@@ -60,15 +60,11 @@ impl PlatformDriver for WindowsPlatformDriver {
             }
         }
 
-        // Auto mode probes (`CSI ? u` + `CSI c`) and only pushes flags when the
-        // terminal answers the kitty query. The probe runs after raw mode so the
-        // replies are consumed by crossterm's reader instead of being echoed.
+        // Python pushes the flags without a support query (linux_driver.py);
+        // terminals without the kitty protocol ignore the push.
         let level = match kitty_plan {
             KittyKeyPlan::Off => None,
             KittyKeyPlan::Force(level) => Some(level),
-            KittyKeyPlan::Probe(level) => terminal::supports_keyboard_enhancement()
-                .unwrap_or(false)
-                .then_some(level),
         };
         let keyboard_enhanced = match level {
             Some(level) => execute!(

@@ -57,9 +57,9 @@ impl KittyKeyLevel {
 pub(crate) enum KittyKeyPlan {
     /// Do not push any keyboard enhancement flags.
     Off,
-    /// Push `level` only if the terminal answers the kitty support query.
-    Probe(KittyKeyLevel),
-    /// Push `level` unconditionally (explicit opt-in).
+    /// Push `level` at driver start. Like Python, there is no support query:
+    /// terminals without the kitty protocol ignore the push, and a blocking
+    /// query would stall startup on terminals that never answer it.
     Force(KittyKeyLevel),
 }
 
@@ -83,7 +83,7 @@ fn env_truthy(value: &str) -> bool {
 ///
 /// Precedence: `TEXTUAL_DISABLE_KITTY_KEY` wins over everything, then
 /// `KeyboardProtocol::Off` / `On`, then (for `Auto`) the
-/// `TEXTUAL_KEYBOARD_PROTOCOL` override, then probing.
+/// `TEXTUAL_KEYBOARD_PROTOCOL` override, then the disambiguate default.
 pub(crate) fn resolve_kitty_key_plan(
     protocol: KeyboardProtocol,
     protocol_env: Option<&str>,
@@ -107,7 +107,7 @@ pub(crate) fn resolve_kitty_key_plan(
             Some("all" | "all-keys" | "all_keys" | "report-all") => {
                 KittyKeyPlan::Force(KittyKeyLevel::ReportAllKeys)
             }
-            _ => KittyKeyPlan::Probe(KittyKeyLevel::Disambiguate),
+            _ => KittyKeyPlan::Force(KittyKeyLevel::Disambiguate),
         },
     }
 }
@@ -144,11 +144,11 @@ mod tests {
     fn disable_env_only_counts_truthy_values() {
         assert_eq!(
             resolve_kitty_key_plan(KeyboardProtocol::Auto, None, Some("0")),
-            KittyKeyPlan::Probe(KittyKeyLevel::Disambiguate)
+            KittyKeyPlan::Force(KittyKeyLevel::Disambiguate)
         );
         assert_eq!(
             resolve_kitty_key_plan(KeyboardProtocol::Auto, None, Some("")),
-            KittyKeyPlan::Probe(KittyKeyLevel::Disambiguate)
+            KittyKeyPlan::Force(KittyKeyLevel::Disambiguate)
         );
         assert_eq!(
             resolve_kitty_key_plan(KeyboardProtocol::Auto, None, Some("TRUE")),
@@ -157,10 +157,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_probes_disambiguate_by_default() {
+    fn auto_pushes_disambiguate_by_default() {
         assert_eq!(
             resolve_kitty_key_plan(KeyboardProtocol::Auto, None, None),
-            KittyKeyPlan::Probe(KittyKeyLevel::Disambiguate)
+            KittyKeyPlan::Force(KittyKeyLevel::Disambiguate)
         );
     }
 
@@ -180,7 +180,7 @@ mod tests {
         );
         assert_eq!(
             resolve_kitty_key_plan(KeyboardProtocol::Auto, Some("bogus"), None),
-            KittyKeyPlan::Probe(KittyKeyLevel::Disambiguate)
+            KittyKeyPlan::Force(KittyKeyLevel::Disambiguate)
         );
     }
 
