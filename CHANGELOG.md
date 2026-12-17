@@ -52,6 +52,10 @@ until the API stabilizes.
 - `Screen::compose()` now has a default (an empty body) and is still used
   when `compose_children` is not overridden, so existing screens are
   unchanged.
+- The `modal01`/`modal02`/`modal03` (`QuitScreen`), `screen01`/`screen02`
+  (`BSOD`) and `coldapp_kanban` (`AddTaskScreen`) ports also compose their
+  children directly under the screen. The BSOD screens take the `BSOD` CSS
+  type and their `escape` binding on the screen itself, as in Python.
 
 ### Added: `Markdown::append` and `MarkdownStream`
 

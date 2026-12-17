@@ -1,4 +1,3 @@
-use rich_rs::Segments;
 use textual::compose;
 use textual::prelude::*;
 
@@ -36,38 +35,6 @@ Error: 0E : 016F : BFF9B3D4
 ";
 
 // ---------------------------------------------------------------------------
-// BSOD screen root widget
-// ---------------------------------------------------------------------------
-
-struct BsodRoot;
-
-impl Widget for BsodRoot {
-    fn style_type(&self) -> &'static str {
-        "BSOD"
-    }
-
-    fn bindings(&self) -> Vec<BindingDecl> {
-        vec![BindingDecl::new("escape", "app.pop_screen", "Pop screen")]
-    }
-
-    fn compose(&mut self) -> ComposeResult {
-        compose![
-            Static::new(" Windows ").id("title"),
-            Static::new(ERROR_TEXT),
-            Static::new("Press any key to continue _").id("any-key")
-        ]
-    }
-
-    fn render(
-        &self,
-        _console: &rich_rs::Console,
-        _options: &rich_rs::ConsoleOptions,
-    ) -> Segments {
-        Segments::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
 // BSOD screen
 // ---------------------------------------------------------------------------
 
@@ -78,8 +45,24 @@ impl Screen for BsodScreen {
         "BsodScreen"
     }
 
-    fn compose(&self) -> Box<dyn Widget> {
-        Box::new(BsodRoot)
+    /// Python `class BSOD(Screen)`: CSS matches the screen as `BSOD`.
+    fn style_type(&self) -> &'static str {
+        "BSOD"
+    }
+
+    /// Python `BSOD.BINDINGS`: escape pops the screen.
+    fn bindings(&self) -> Vec<BindingDecl> {
+        vec![BindingDecl::new("escape", "app.pop_screen", "Pop screen")]
+    }
+
+    /// Python `BSOD.compose`: the three Statics are direct children of the
+    /// screen, so `BSOD > Static` and `BSOD { align: center middle; }` apply.
+    fn compose_children(&self) -> ComposeResult {
+        compose![
+            Static::new(" Windows ").id("title"),
+            Static::new(ERROR_TEXT),
+            Static::new("Press any key to continue _").id("any-key")
+        ]
     }
 
     fn is_modal(&self) -> bool {
@@ -137,17 +120,9 @@ mod tests {
     }
 
     /// LIVENESS probe (Pilot, headless): pressing `b` pushes the BSOD screen and
-    /// changes the frame; pressing `escape` (bound on the BSOD root to
-    /// `app.pop_screen`) pops it and changes the frame back. Guards both the
-    /// app-level push binding and the screen-root pop binding.
-    ///
-    /// Both halves are LIVE. ROOT FIX: a pushed screen's own declarative
-    /// `bindings()` (here `escape -> app.pop_screen` on `BsodRoot`) are now in
-    /// the active binding chain. When no widget is focused, `match_binding_chain`
-    /// (`runtime/routing.rs`) walks `[screen-root, screen-body-root]` (root +
-    /// its first content child), reaching `BsodRoot` where `escape` is declared
-    /// — mirroring Python `Screen._binding_chain`'s no-focus `[screen, app]`.
-    /// The matched `app.pop_screen` then routes to the app adapter, popping.
+    /// changes the frame; pressing `escape` (bound on the screen to
+    /// `app.pop_screen`, Python `BSOD.BINDINGS`) pops it and changes the frame
+    /// back. Guards both the app-level push binding and the screen binding.
     #[test]
     fn screen01_push_and_pop_is_live() {
         run_test(BsodApp, |pilot| {

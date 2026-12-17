@@ -225,35 +225,6 @@ impl ControlBar {
 // AddTaskScreen — a modal screen that dismisses with a typed NewTask result
 // ===========================================================================
 
-struct AddTaskRoot;
-
-impl Widget for AddTaskRoot {
-    fn style_type(&self) -> &'static str {
-        "AddTaskScreen"
-    }
-
-    fn compose(&mut self) -> ComposeResult {
-        // NOTE (friction): child ids only resolve when the id-bearing widget is a
-        // child of a *container* (harvested at mount), not a direct child of the
-        // screen root. So the fields live inside a `VerticalGroup` wrapper.
-        vec![ChildDecl::from(
-            VerticalGroup::new()
-                .with_child(Label::new("Add a new task").with_id("add-title"))
-                .with_child(Label::new("Title:"))
-                .with_child(Input::new().with_placeholder("Describe the task").id("task-title"))
-                .with_child(Label::new("Priority:"))
-                .with_child(Button::new("Low").id("p-low"))
-                .with_child(Button::new("Med").id("p-med"))
-                .with_child(Button::error("High").id("p-high"))
-                .with_child(Label::new("Enter = add (medium) · Esc = cancel")),
-        )]
-    }
-
-    fn render(&self, _console: &rich_rs::Console, _options: &rich_rs::ConsoleOptions) -> rich_rs::Segments {
-        rich_rs::Segments::new()
-    }
-}
-
 struct AddTaskScreen {
     // Latest title, tracked from InputChanged (the modal cannot query its own
     // Input via ScreenMessageCtx — see friction report).
@@ -271,8 +242,24 @@ impl Screen for AddTaskScreen {
         "AddTaskScreen"
     }
 
-    fn compose(&self) -> Box<dyn Widget> {
-        Box::new(AddTaskRoot)
+    /// The dialog box is a direct child of the screen: the screen centres it
+    /// (`AddTaskScreen { align: center middle; }`) and `#dialog` carries the
+    /// box styles. The id-bearing fields live inside the `VerticalGroup`.
+    fn compose_children(&self) -> ComposeResult {
+        vec![
+            ChildDecl::from(
+                VerticalGroup::new()
+                    .with_child(Label::new("Add a new task").with_id("add-title"))
+                    .with_child(Label::new("Title:"))
+                    .with_child(Input::new().with_placeholder("Describe the task").id("task-title"))
+                    .with_child(Label::new("Priority:"))
+                    .with_child(Button::new("Low").id("p-low"))
+                    .with_child(Button::new("Med").id("p-med"))
+                    .with_child(Button::error("High").id("p-high"))
+                    .with_child(Label::new("Enter = add (medium) · Esc = cancel")),
+            )
+            .with_id("dialog"),
+        ]
     }
 
     fn css(&self) -> Option<&str> {
