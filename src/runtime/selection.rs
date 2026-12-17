@@ -729,7 +729,11 @@ impl App {
             x = content.width - 1;
             y = content.height - 1;
         }
-        let (x, y) = (x.max(0), y.max(0));
+        // Map through `content-align`: the widget rendered its text at the
+        // top-left of the block the runtime then aligned in the content box.
+        let (align_x, align_y) = crate::widgets::content_align_offset(widget);
+        let x = (x - i32::try_from(align_x).unwrap_or(i32::MAX)).max(0);
+        let y = (y - i32::try_from(align_y).unwrap_or(i32::MAX)).max(0);
         let offset = tree.get(widget).and_then(|node| {
             node.widget.selection_at(
                 x.min(i32::from(u16::MAX)) as u16,
@@ -943,7 +947,8 @@ impl App {
 
     /// The text currently selected on the active screen (Python
     /// `Screen.get_selected_text`): each selected widget's text in selection
-    /// order, each followed by a newline, with trailing newlines removed.
+    /// order, each followed by its `selection_ending` (a newline by default),
+    /// with trailing newlines removed.
     /// `None` when nothing is selected.
     pub fn get_selected_text(&self) -> Option<String> {
         let tree = self.active_widget_tree()?;
@@ -954,9 +959,12 @@ impl App {
         }
         let mut text = String::new();
         for (node, _) in &self.screen_selection.selections {
-            if let Some(selected) = tree.get(*node).and_then(|n| n.widget.get_selection()) {
+            let Some(widget) = tree.get(*node).map(|n| &n.widget) else {
+                continue;
+            };
+            if let Some(selected) = widget.get_selection() {
                 text.push_str(&selected);
-                text.push('\n');
+                text.push_str(widget.selection_ending());
             }
         }
         Some(text.trim_end_matches('\n').to_string())

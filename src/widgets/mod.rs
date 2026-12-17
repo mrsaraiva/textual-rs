@@ -84,7 +84,7 @@ pub use containers::{
     VerticalScroll,
 };
 pub use content_switcher::ContentSwitcher;
-pub(crate) use core::render_widget_with_meta;
+pub(crate) use core::{clear_content_align_offsets, content_align_offset, render_widget_with_meta};
 pub(crate) use core::short_type_name;
 pub use core::{
     BindingDecl, ChildDeclMeta, LayoutConstraints, NodeSeed, NodeState, StyleChangeKind, Widget,

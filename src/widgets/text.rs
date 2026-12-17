@@ -630,6 +630,8 @@ struct InlineRun {
 struct InlineTextDoc {
     plain: String,
     runs: Vec<InlineRun>,
+    /// Screen text selection in the block rendering this text.
+    selection: super::content_selection::ContentSelection,
 }
 
 impl InlineTextDoc {
@@ -710,7 +712,23 @@ impl InlineTextDoc {
         }
 
         let plain = runs.iter().map(|run| run.text.as_str()).collect::<String>();
-        Self { plain, runs }
+        Self {
+            plain,
+            runs,
+            selection: Default::default(),
+        }
+    }
+
+    /// Text position under content-local cell `(x, y)` (Python
+    /// `get_widget_and_offset_at` on a `MarkdownBlock`), through the rich
+    /// `Text` wrap the block renders with.
+    fn selection_at(
+        &self,
+        x: u16,
+        y: u16,
+        width: usize,
+    ) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        self.selection.offset_at_rich(&self.plain, width, x, y)
     }
 
     fn rendered_height(&self, width: usize) -> usize {
@@ -792,7 +810,14 @@ impl InlineTextDoc {
                 text.apply_meta(link_meta, start as isize, Some(end as isize));
             }
         }
-        text.render(console, options)
+        // Screen text selection highlight; untouched without a selection.
+        self.selection
+            .record_render(options.max_width.max(1), crate::style::TextAlign::Left);
+        let surface = super::content_selection::current_surface();
+        match self.selection.highlight_text(widget, &text, surface) {
+            Some(highlighted) => highlighted.render(console, options),
+            None => text.render(console, options),
+        }
     }
 
     fn link_at_coords(&self, x: u16, y: u16, width: usize) -> Option<&str> {
@@ -812,51 +837,28 @@ impl InlineTextDoc {
         None
     }
 
+    /// Char index (into `plain`) of the character drawn at content-local cell
+    /// `(x, y)`, or `None` for cells with no character. Uses the same rich
+    /// `Text` word wrap as the render (`rich_text_line_sources`), so link
+    /// hit-testing and text selection agree with what is on screen.
     fn char_index_at_coords(&self, x: usize, y: usize, width: usize) -> Option<usize> {
-        let mut row = 0usize;
-        let mut col = 0usize;
-        let mut idx = 0usize;
-        let mut row_has_content = false;
-
-        for ch in self.plain.chars() {
-            if ch == '\n' {
-                if row == y {
-                    return None;
-                }
-                row = row.saturating_add(1);
-                col = 0;
-                idx = idx.saturating_add(1);
-                row_has_content = false;
-                continue;
-            }
-
+        let sources = crate::content::rich_text_line_sources(&self.plain, width);
+        let source = sources.get(y)?;
+        let line_start: usize = self
+            .plain
+            .split('\n')
+            .take(source.row)
+            .map(|line| line.len() + 1)
+            .sum();
+        let line = &self.plain[line_start..];
+        let mut cells = 0usize;
+        for (offset, ch) in line[source.start..source.end].char_indices() {
             let cell_width = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
-            if col + cell_width > width {
-                row = row.saturating_add(1);
-                col = 0;
-                row_has_content = false;
+            if x >= cells && x < cells + cell_width {
+                let byte = line_start + source.start + offset;
+                return Some(self.plain[..byte].chars().count());
             }
-            if row > y {
-                return None;
-            }
-            if row == y {
-                row_has_content = true;
-                if x >= col && x < col + cell_width {
-                    return Some(idx);
-                }
-            }
-
-            col += cell_width;
-            idx = idx.saturating_add(1);
-            if col >= width {
-                row = row.saturating_add(1);
-                col = 0;
-                row_has_content = false;
-            }
-        }
-
-        if row == y && row_has_content {
-            return None;
+            cells += cell_width;
         }
         None
     }
@@ -1029,12 +1031,14 @@ fn format_markdown_link_action(href: &str) -> String {
 }
 
 #[derive(Debug)]
-#[widget(Interactive, Layout)]
+#[widget(Interactive, Layout, Selectable)]
 struct MarkdownHeadingBlock {
     level: usize,
     text: String,
     layout_width: usize,
     seed: NodeSeed,
+    /// Screen text selection in this heading.
+    text_selection: super::content_selection::ContentSelection,
 }
 
 impl MarkdownHeadingBlock {
@@ -1048,7 +1052,51 @@ impl MarkdownHeadingBlock {
             text,
             layout_width: 0,
             seed,
+            text_selection: Default::default(),
         }
+    }
+}
+
+/// Python `MarkdownHeader` is a `MarkdownBlock` (a `Static`): selectable.
+impl crate::widgets::Selectable for MarkdownHeadingBlock {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_at(&self, x: u16, y: u16) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        self.text_selection.offset_at(
+            &crate::content::Content::from_text(self.text.as_str()),
+            self.layout_width,
+            x,
+            y,
+        )
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        Some(super::content_selection::ContentSelection::all_range(
+            &self.text,
+        ))
+    }
+
+    fn update_selection(
+        &mut self,
+        from: crate::widgets::WidgetSelectionAnchor,
+        to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        self.text_selection.update(from, to)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.text_selection.clear()
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.text_selection.extract(&self.text)
     }
 }
 
@@ -1094,6 +1142,10 @@ impl crate::widgets::Render for MarkdownHeadingBlock {
         render_style.bg = Some(effective_bg);
 
         let content = crate::content::Content::from_text(&self.text);
+        // Screen text selection highlight; untouched without a selection.
+        let content = self.text_selection.highlight(self, content, effective_bg);
+        self.text_selection
+            .record_render(width, crate::style::TextAlign::Left);
 
         let resolve_fn = |raw: &str| {
             crate::content::markup::parse_tag_style(raw)
@@ -1144,7 +1196,7 @@ impl crate::widgets::Render for MarkdownHeadingBlock {
 }
 
 #[derive(Debug)]
-#[widget(Focus, Interactive, Layout)]
+#[widget(Focus, Interactive, Layout, Selectable)]
 struct MarkdownParagraphBlock {
     inline_doc: InlineTextDoc,
     layout_width: usize,
@@ -1211,6 +1263,56 @@ impl crate::widgets::Interactive for MarkdownParagraphBlock {
     }
 }
 
+/// Python `MarkdownBlock` is a `Static`: its text is selectable.
+macro_rules! inline_text_selectable {
+    ($ty:ty) => {
+        impl crate::widgets::Selectable for $ty {
+            fn allow_select(&self) -> bool {
+                true
+            }
+
+            fn selection_at(
+                &self,
+                x: u16,
+                y: u16,
+            ) -> Option<crate::widgets::WidgetSelectionAnchor> {
+                self.inline_doc.selection_at(x, y, self.layout_width)
+            }
+
+            fn selection_all_range(
+                &self,
+            ) -> Option<(
+                crate::widgets::WidgetSelectionAnchor,
+                crate::widgets::WidgetSelectionAnchor,
+            )> {
+                Some(super::content_selection::ContentSelection::all_range(
+                    &self.inline_doc.plain,
+                ))
+            }
+
+            fn update_selection(
+                &mut self,
+                from: crate::widgets::WidgetSelectionAnchor,
+                to: crate::widgets::WidgetSelectionAnchor,
+            ) -> bool {
+                self.inline_doc.selection.update(from, to)
+            }
+
+            fn clear_selection(&mut self) -> bool {
+                self.inline_doc.selection.clear()
+            }
+
+            fn get_selection(&self) -> Option<String> {
+                self.inline_doc.selection.extract(&self.inline_doc.plain)
+            }
+        }
+    };
+}
+
+inline_text_selectable!(MarkdownParagraphBlock);
+inline_text_selectable!(MarkdownInlineItem);
+inline_text_selectable!(MarkdownTableCell);
+
 impl crate::widgets::Layout for MarkdownParagraphBlock {
     fn layout_height(&self) -> Option<usize> {
         Some(self.inline_doc.rendered_height(self.layout_width.max(1)))
@@ -1233,11 +1335,13 @@ impl crate::widgets::Render for MarkdownParagraphBlock {
 }
 
 #[derive(Debug)]
-#[widget(Interactive, Layout)]
+#[widget(Interactive, Layout, Selectable)]
 struct MarkdownFenceBlock {
     language: String,
     code: String,
     layout_width: usize,
+    /// Screen text selection in the code.
+    text_selection: super::content_selection::ContentSelection,
 }
 
 impl MarkdownFenceBlock {
@@ -1246,11 +1350,57 @@ impl MarkdownFenceBlock {
             language,
             code,
             layout_width: 0,
+            text_selection: Default::default(),
         }
     }
 
     fn code_line_count(&self) -> usize {
         self.code.trim_end_matches('\n').split('\n').count().max(1)
+    }
+
+    /// The code as displayed: one row per line, no trailing newline.
+    fn code_text(&self) -> &str {
+        self.code.trim_end_matches('\n')
+    }
+}
+
+/// Python `MarkdownFence` is a `MarkdownBlock`: the code is selectable. Code
+/// lines do not wrap (`overflow: scroll hidden`), so a cell maps straight to
+/// its line and column.
+impl crate::widgets::Selectable for MarkdownFenceBlock {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_at(&self, x: u16, y: u16) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        crate::selection::anchor_in_text(self.code_text(), usize::from(x), usize::from(y))
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        Some(super::content_selection::ContentSelection::all_range(
+            self.code_text(),
+        ))
+    }
+
+    fn update_selection(
+        &mut self,
+        from: crate::widgets::WidgetSelectionAnchor,
+        to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        self.text_selection.update(from, to)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.text_selection.clear()
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.text_selection.extract(self.code_text())
     }
 }
 
@@ -1299,8 +1449,21 @@ impl crate::widgets::Render for MarkdownFenceBlock {
 
         let lines = crate::highlight::highlight_lines(&self.code, &self.language);
         let line_count = lines.len();
+        // Screen text selection: the selected byte range of each code line.
+        let selection_style = if self.text_selection.is_active() {
+            super::content_selection::selection_rich_style(self, surface)
+        } else {
+            None
+        };
+        let code_lines: Vec<&str> = self.code_text().split('\n').collect();
         let mut segments: Vec<Segment> = Vec::new();
         for (idx, spans) in lines.into_iter().enumerate() {
+            let selected_span = selection_style.and_then(|_| {
+                code_lines
+                    .get(idx)
+                    .and_then(|line| self.text_selection.line_span(idx, line))
+            });
+            let mut offset = 0usize;
             for span in spans {
                 let mut style = rich_rs::Style::new();
                 // Python's `highlight()` lays a base `$text` span under the
@@ -1319,7 +1482,25 @@ impl crate::widgets::Render for MarkdownFenceBlock {
                 if span.style.underline {
                     style = style.with_underline(true);
                 }
-                segments.push(Segment::styled(span.text, style));
+                match (selected_span, selection_style) {
+                    (Some(range), Some(selected)) => {
+                        let len = span.text.len();
+                        for (text, style) in super::content_selection::split_selected(
+                            &span.text,
+                            offset,
+                            Some(range),
+                            style,
+                            |style| style.combine(&selected),
+                        ) {
+                            segments.push(Segment::styled(text, style));
+                        }
+                        offset += len;
+                    }
+                    _ => {
+                        offset += span.text.len();
+                        segments.push(Segment::styled(span.text, style));
+                    }
+                }
             }
             if idx + 1 < line_count {
                 segments.push(Segment::line());
@@ -1504,10 +1685,22 @@ fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
 /// and blank bar lines around nested quotes — matching Python `MarkdownBlockQuote`
 /// (`border-left: outer`, `margin: 1 0`, nested `> BlockQuote { margin-left: 2; margin-top: 1 }`).
 #[derive(Debug, Clone)]
-#[widget(Interactive, Layout)]
+#[widget(Interactive, Layout, Selectable)]
 struct MarkdownBlockQuoteBlock {
     children: Vec<QuoteChild>,
     layout_width: usize,
+    /// Screen text selection over the quoted paragraphs (one logical row per
+    /// paragraph, in document order).
+    text_selection: super::content_selection::ContentSelection,
+}
+
+/// One rendered blockquote row, with where its text comes from.
+struct QuoteRow {
+    /// The row as rendered (bar prefix plus wrapped paragraph text).
+    text: String,
+    /// `(paragraph index, wrapped line source, prefix bytes, prefix cells)`
+    /// for rows that show paragraph text; `None` for blank bar rows.
+    source: Option<(usize, crate::content::WrappedLineSource, usize, usize)>,
 }
 
 impl MarkdownBlockQuoteBlock {
@@ -1515,7 +1708,75 @@ impl MarkdownBlockQuoteBlock {
         Self {
             children,
             layout_width: 0,
+            text_selection: Default::default(),
         }
+    }
+
+    /// The quoted paragraphs' plain text in document order.
+    fn paragraphs(children: &[QuoteChild], out: &mut Vec<String>) {
+        for child in children {
+            match child {
+                QuoteChild::Paragraph(doc) => out.push(doc.plain.clone()),
+                QuoteChild::Quote(nested) => Self::paragraphs(nested, out),
+            }
+        }
+    }
+
+    /// The selectable text: one line per quoted paragraph (Python's quote
+    /// holds one paragraph block per paragraph, each ending with `"\n"`).
+    fn selection_text(&self) -> String {
+        let mut paragraphs = Vec::new();
+        Self::paragraphs(&self.children, &mut paragraphs);
+        paragraphs.join("\n")
+    }
+
+    /// [`render_lines`](Self::render_lines) with each row's text source: the
+    /// rich wrap of the paragraph (the same wrap `wrap_plain_lines` renders).
+    fn rows(children: &[QuoteChild], depth: usize, total_width: usize) -> Vec<QuoteRow> {
+        let mut paragraph = 0usize;
+        Self::rows_inner(children, depth, total_width, &mut paragraph)
+    }
+
+    fn rows_inner(
+        children: &[QuoteChild],
+        depth: usize,
+        total_width: usize,
+        paragraph: &mut usize,
+    ) -> Vec<QuoteRow> {
+        let prefix = format!("{} ", QUOTE_BAR).repeat(depth);
+        let prefix_width = rich_rs::cell_len(&prefix);
+        let content_width = total_width.saturating_sub(prefix_width).max(1);
+        let blank_bar = prefix.trim_end().to_string();
+        let mut rows = Vec::new();
+        for child in children {
+            match child {
+                QuoteChild::Paragraph(doc) => {
+                    let wrapped = wrap_plain_lines(&doc.plain, content_width);
+                    let sources = crate::content::rich_text_line_sources(&doc.plain, content_width);
+                    for (index, line) in wrapped.into_iter().enumerate() {
+                        rows.push(QuoteRow {
+                            text: format!("{}{}", prefix, line),
+                            source: sources
+                                .get(index)
+                                .map(|source| (*paragraph, *source, prefix.len(), prefix_width)),
+                        });
+                    }
+                    *paragraph += 1;
+                }
+                QuoteChild::Quote(nested) => {
+                    rows.push(QuoteRow {
+                        text: blank_bar.clone(),
+                        source: None,
+                    });
+                    rows.extend(Self::rows_inner(nested, depth + 1, total_width, paragraph));
+                    rows.push(QuoteRow {
+                        text: blank_bar.clone(),
+                        source: None,
+                    });
+                }
+            }
+        }
+        rows
     }
 
     /// Produce the plain text lines for this blockquote subtree.
@@ -1527,30 +1788,10 @@ impl MarkdownBlockQuoteBlock {
     /// adds a `▌ ` prefix; nested quotes are surrounded by a single blank bar line
     /// at the parent depth (Python's vertical margins around `MarkdownBlockQuote`).
     fn render_lines(children: &[QuoteChild], depth: usize, total_width: usize) -> Vec<String> {
-        let prefix = format!("{} ", QUOTE_BAR).repeat(depth);
-        let prefix_width = rich_rs::cell_len(&prefix);
-        let content_width = total_width.saturating_sub(prefix_width).max(1);
-        // A blank bar line at the current depth (bars only, trailing space trimmed).
-        let blank_bar = prefix.trim_end().to_string();
-
-        let mut lines: Vec<String> = Vec::new();
-        for child in children {
-            match child {
-                QuoteChild::Paragraph(doc) => {
-                    for wrapped in wrap_plain_lines(&doc.plain, content_width) {
-                        lines.push(format!("{}{}", prefix, wrapped));
-                    }
-                }
-                QuoteChild::Quote(nested) => {
-                    // Vertical margin above the nested quote.
-                    lines.push(blank_bar.clone());
-                    lines.extend(Self::render_lines(nested, depth + 1, total_width));
-                    // Vertical margin below the nested quote.
-                    lines.push(blank_bar.clone());
-                }
-            }
-        }
-        lines
+        Self::rows(children, depth, total_width)
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
     }
 }
 
@@ -1559,6 +1800,54 @@ impl crate::widgets::Interactive for MarkdownBlockQuoteBlock {
         if width > 1 {
             self.layout_width = usize::from(width);
         }
+    }
+}
+
+/// Python `MarkdownBlockQuote` holds selectable paragraph blocks: a drag
+/// selects their text (without the quote bars), one line per paragraph.
+impl crate::widgets::Selectable for MarkdownBlockQuoteBlock {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_at(&self, x: u16, y: u16) -> Option<crate::widgets::WidgetSelectionAnchor> {
+        let rows = Self::rows(&self.children, 0, self.layout_width.max(1));
+        let (paragraph, source, _, prefix_cells) = rows.get(usize::from(y))?.source?;
+        let text = self.selection_text();
+        let line = text.split('\n').nth(paragraph)?;
+        let x = usize::from(x).saturating_sub(prefix_cells);
+        let byte = source.byte_at(line, x, usize::MAX, crate::style::TextAlign::Left);
+        Some(crate::selection::anchor(
+            unicode_segmentation::UnicodeSegmentation::graphemes(&line[..byte], true).count(),
+            paragraph,
+        ))
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        Some(super::content_selection::ContentSelection::all_range(
+            &self.selection_text(),
+        ))
+    }
+
+    fn update_selection(
+        &mut self,
+        from: crate::widgets::WidgetSelectionAnchor,
+        to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        self.text_selection.update(from, to)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.text_selection.clear()
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.text_selection.extract(&self.selection_text())
     }
 }
 
@@ -1571,13 +1860,51 @@ impl crate::widgets::Layout for MarkdownBlockQuoteBlock {
 impl crate::widgets::Render for MarkdownBlockQuoteBlock {
     fn render(&self, _console: &Console, options: &ConsoleOptions) -> Segments {
         let width = options.size.0.max(self.layout_width.max(1));
-        let lines = Self::render_lines(&self.children, 0, width);
+        let selection_style = if self.text_selection.is_active() {
+            super::content_selection::selection_rich_style(
+                self,
+                super::content_selection::current_surface(),
+            )
+        } else {
+            None
+        };
+        let Some(selected) = selection_style else {
+            let lines = Self::render_lines(&self.children, 0, width);
+            let mut segments: Vec<Segment> = Vec::new();
+            for (idx, line) in lines.iter().enumerate() {
+                if idx > 0 {
+                    segments.push(Segment::new("\n"));
+                }
+                segments.push(Segment::new(line.clone()));
+            }
+            return Segments::from(segments);
+        };
+        // With a selection: split each row around its selected span.
+        let text = self.selection_text();
+        let paragraphs: Vec<&str> = text.split('\n').collect();
         let mut segments: Vec<Segment> = Vec::new();
-        for (idx, line) in lines.iter().enumerate() {
+        for (idx, row) in Self::rows(&self.children, 0, width).into_iter().enumerate() {
             if idx > 0 {
                 segments.push(Segment::new("\n"));
             }
-            segments.push(Segment::new(line.clone()));
+            let span = row.source.and_then(|(paragraph, source, prefix_bytes, _)| {
+                let line = paragraphs.get(paragraph)?;
+                let (start, end) = self.text_selection.line_span(paragraph, line)?;
+                // Row-local byte range: the row is `prefix + line[source.start..]`.
+                let lo = start.max(source.start) - source.start + prefix_bytes;
+                let hi = end.min(source.end).saturating_sub(source.start) + prefix_bytes;
+                (hi > lo).then_some((lo, hi))
+            });
+            for (piece, style) in
+                super::content_selection::split_selected(&row.text, 0, span, None, |_| {
+                    Some(selected)
+                })
+            {
+                segments.push(match style {
+                    Some(style) => Segment::styled(piece, style),
+                    None => Segment::new(piece),
+                });
+            }
         }
         Segments::from(segments)
     }
@@ -1592,14 +1919,19 @@ impl crate::widgets::Render for MarkdownBlockQuoteBlock {
 }
 
 #[derive(Debug)]
-#[widget(Layout)]
+#[widget(Layout, Selectable)]
 struct MarkdownBullet {
     symbol: String,
+    /// Whether a screen selection covers this bullet.
+    selected: bool,
 }
 
 impl MarkdownBullet {
     fn new(symbol: String) -> Self {
-        Self { symbol }
+        Self {
+            symbol,
+            selected: false,
+        }
     }
 }
 
@@ -1609,8 +1941,53 @@ impl crate::widgets::Layout for MarkdownBullet {
     }
 }
 
+/// Python `MarkdownBullet.get_selection` returns `(symbol, " ")`: a selected
+/// bullet contributes its whole symbol, followed by a space.
+impl crate::widgets::Selectable for MarkdownBullet {
+    fn allow_select(&self) -> bool {
+        true
+    }
+
+    fn selection_all_range(
+        &self,
+    ) -> Option<(
+        crate::widgets::WidgetSelectionAnchor,
+        crate::widgets::WidgetSelectionAnchor,
+    )> {
+        Some(super::content_selection::ContentSelection::all_range(
+            &self.symbol,
+        ))
+    }
+
+    fn update_selection(
+        &mut self,
+        _from: crate::widgets::WidgetSelectionAnchor,
+        _to: crate::widgets::WidgetSelectionAnchor,
+    ) -> bool {
+        !std::mem::replace(&mut self.selected, true)
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        std::mem::replace(&mut self.selected, false)
+    }
+
+    fn get_selection(&self) -> Option<String> {
+        self.selected.then(|| self.symbol.clone())
+    }
+
+    fn selection_ending(&self) -> &'static str {
+        " "
+    }
+}
+
 impl crate::widgets::Render for MarkdownBullet {
     fn render(&self, _console: &Console, _options: &ConsoleOptions) -> Segments {
+        if self.selected {
+            let surface = super::content_selection::current_surface();
+            if let Some(style) = super::content_selection::selection_rich_style(self, surface) {
+                return Segments::from(vec![Segment::styled(self.symbol.clone(), style)]);
+            }
+        }
         Segments::from(vec![Segment::new(self.symbol.clone())])
     }
 
@@ -1620,7 +1997,7 @@ impl crate::widgets::Render for MarkdownBullet {
 }
 
 #[derive(Debug)]
-#[widget(Focus, Interactive, Layout)]
+#[widget(Focus, Interactive, Layout, Selectable)]
 struct MarkdownInlineItem {
     inline_doc: InlineTextDoc,
     layout_width: usize,
@@ -1870,7 +2247,7 @@ impl crate::widgets::Render for MarkdownListBlock {
 }
 
 #[derive(Debug)]
-#[widget(Focus, Interactive, Layout, HasTooltip)]
+#[widget(Focus, Interactive, Layout, HasTooltip, Selectable)]
 struct MarkdownTableCell {
     text: String,
     inline_doc: InlineTextDoc,
@@ -2967,9 +3344,11 @@ impl crate::widgets::Layout for Markdown {
     }
 }
 
+/// Python `Markdown` is a `Widget` with the default `ALLOW_SELECT = True`:
+/// a drag that starts between blocks selects across them as a container.
 impl crate::widgets::Selectable for Markdown {
     fn allow_select(&self) -> bool {
-        false
+        true
     }
 }
 
@@ -3160,6 +3539,37 @@ I must not fear. Fear is the mind-killer. Fear is the little-death that brings t
         assert!(
             found,
             "expected markdown links to carry @click action metadata"
+        );
+    }
+
+    /// Link hit-testing uses the render's word wrap: at width 10 the rich
+    /// render draws "hello " / "wonderful " / "link", so the link is on row 2
+    /// (a character fold would have put it at the end of row 1).
+    #[test]
+    fn markdown_link_hit_test_follows_the_rendered_word_wrap() {
+        let doc = super::InlineTextDoc::parse("hello wonderful [link](./x.md)");
+        let console = Console::new();
+        let mut options = console.options().clone();
+        options.size = (10, 3);
+        options.max_width = 10;
+        // The paragraph renders its plain text through `rich_rs::Text`.
+        let rendered = rich_rs::Renderable::render(
+            &rich_rs::Text::plain(doc.plain.clone()),
+            &console,
+            &options,
+        );
+        let rows: Vec<String> = rich_rs::Segment::split_lines(rendered)
+            .iter()
+            .map(|line| line.iter().map(|seg| seg.text.as_ref()).collect())
+            .collect();
+        assert_eq!(rows[2].trim_end(), "link");
+        assert_eq!(doc.link_at_coords(0, 2, 10), Some("./x.md"));
+        assert_eq!(doc.link_at_coords(3, 2, 10), Some("./x.md"));
+        assert_eq!(doc.link_at_coords(4, 2, 10), None, "past the link text");
+        assert_eq!(
+            doc.link_at_coords(6, 1, 10),
+            None,
+            "\"wonderful\" is no link"
         );
     }
 

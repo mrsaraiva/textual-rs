@@ -1318,6 +1318,33 @@ impl WrappedLineSource {
     }
 }
 
+/// Where each output line of a rich `Text` render comes from, the
+/// counterpart of [`Content::wrapped_line_sources`] for widgets that render
+/// plain text through `rich_rs::Text` (the Markdown inline blocks).
+///
+/// Mirrors `rich_rs::Text::wrap` with the default justify and fold overflow
+/// (what `Text::render` uses): split on newlines, break each line with
+/// `divide_line`, keep trailing spaces that fit (`rstrip_end` only strips
+/// past `width`) and crop to `width`.
+pub(crate) fn rich_text_line_sources(text: &str, width: usize) -> Vec<WrappedLineSource> {
+    let width = width.max(1);
+    let mut output = Vec::new();
+    for (row, line) in text.split('\n').enumerate() {
+        let offsets = rich_rs::divide_line(line, width, true);
+        for (start, end) in divide_ranges(line.len(), &offsets) {
+            let end = truncate_end(line, start, end, width);
+            output.push(WrappedLineSource {
+                row,
+                start,
+                end,
+                cell_length: rich_rs::cell_len(&line[start..end]),
+                line_pad: 0,
+            });
+        }
+    }
+    output
+}
+
 /// `[0, *offsets, len]` as consecutive `(start, end)` ranges (Python
 /// `divide`), with offsets clamped to `len`.
 fn divide_ranges(len: usize, offsets: &[usize]) -> Vec<(usize, usize)> {

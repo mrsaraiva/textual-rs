@@ -184,6 +184,7 @@ impl Widget for MarkdownTableOfContentsTree {
             update_selection,
             clear_selection,
             get_selection,
+            selection_ending,
             selection_updated,
             reactive_widget,
         ]

@@ -639,6 +639,13 @@ pub trait Widget: Send + Sync + Any {
     fn get_selection(&self) -> Option<String> {
         None
     }
+    /// Text appended after this widget's selection when joining selected
+    /// text across widgets (the ending half of Python's
+    /// `get_selection() -> (text, ending)`). Default `"\n"`.
+    #[doc(hidden)]
+    fn selection_ending(&self) -> &'static str {
+        "\n"
+    }
     /// Optional callback invoked after runtime updates this widget's selection.
     #[doc(hidden)]
     fn selection_updated(&mut self, _ctx: &mut WidgetCtx) {}
@@ -1191,7 +1198,7 @@ pub(crate) fn render_widget_with_meta<W: Widget + ?Sized>(
     {
         // Content-align padding carries the resolved fg (Strip.align semantics).
         let align_pad = fill_fg_style;
-        lines = apply_content_alignment(
+        let (aligned, offset) = apply_content_alignment(
             lines,
             content_width + line_pad * 2,
             content_height,
@@ -1199,6 +1206,10 @@ pub(crate) fn render_widget_with_meta<W: Widget + ?Sized>(
             content_align.vertical,
             align_pad,
         );
+        lines = aligned;
+        record_content_align_offset(node_id, offset);
+    } else {
+        record_content_align_offset(node_id, (0, 0));
     }
 
     let has_surface_paint = resolved.bg.is_some()
@@ -1359,6 +1370,41 @@ pub(crate) fn render_widget_with_meta<W: Widget + ?Sized>(
     tag_widget_meta(node_id, segments)
 }
 
+thread_local! {
+    /// Where `content-align` placed each widget's rendered block in its
+    /// content box, as `(x, y)` cells (only non-zero offsets are stored).
+    static CONTENT_ALIGN_OFFSETS: std::cell::RefCell<std::collections::HashMap<NodeId, (usize, usize)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn record_content_align_offset(node_id: NodeId, offset: (usize, usize)) {
+    CONTENT_ALIGN_OFFSETS.with(|offsets| {
+        let mut offsets = offsets.borrow_mut();
+        if offset == (0, 0) {
+            offsets.remove(&node_id);
+        } else {
+            offsets.insert(node_id, offset);
+        }
+    });
+}
+
+/// The `(x, y)` offset at which the last render of `node_id` placed its
+/// content block in the content box (`content-align`), so content-local
+/// pointer positions can be mapped back to the widget's own render (Python
+/// reads text offsets from the aligned strip's segment metadata).
+pub(crate) fn content_align_offset(node_id: NodeId) -> (usize, usize) {
+    CONTENT_ALIGN_OFFSETS
+        .with(|offsets| offsets.borrow().get(&node_id).copied().unwrap_or_default())
+}
+
+/// Drop every recorded `content-align` offset (a rebuilt tree reissues
+/// `NodeId`s from scratch).
+pub(crate) fn clear_content_align_offsets() {
+    CONTENT_ALIGN_OFFSETS.with(|offsets| offsets.borrow_mut().clear());
+}
+
+/// Align the content block in the content box; returns the aligned lines and
+/// the `(x, y)` offset of the block.
 fn apply_content_alignment(
     lines: Vec<Vec<rich_rs::Segment>>,
     content_width: usize,
@@ -1366,7 +1412,7 @@ fn apply_content_alignment(
     horizontal: HorizontalAlign,
     vertical: VerticalAlign,
     pad_style: rich_rs::Style,
-) -> Vec<Vec<rich_rs::Segment>> {
+) -> (Vec<Vec<rich_rs::Segment>>, (usize, usize)) {
     // Content-align padding (both axes) is painted with the full visual style
     // (fg = resolved color), matching Python Textual's `Strip.align`, which pads
     // alignment space with the widget's rich_style (visual.py `to_strips`). This
@@ -1429,7 +1475,7 @@ fn apply_content_alignment(
 
     if aligned.len() >= content_height {
         aligned.truncate(content_height);
-        return aligned;
+        return (aligned, (block_left_pad, 0));
     }
 
     let extra_rows = content_height.saturating_sub(aligned.len());
@@ -1453,7 +1499,7 @@ fn apply_content_alignment(
     for _ in 0..bottom_pad {
         out.push(blank_row.clone());
     }
-    out
+    (out, (block_left_pad, top_pad))
 }
 
 impl LayoutConstraints {
@@ -1794,19 +1840,14 @@ mod tests {
             vec![rich_rs::Segment::styled("aaaa".to_string(), s)], // width 4 (widest)
             vec![rich_rs::Segment::styled("aa".to_string(), s)],   // width 2
         ];
-        let out = apply_content_alignment(
-            lines,
-            10,
-            2,
-            HorizontalAlign::Center,
-            VerticalAlign::Top,
-            s,
-        );
+        let (out, offset) =
+            apply_content_alignment(lines, 10, 2, HorizontalAlign::Center, VerticalAlign::Top, s);
         let leading = |line: &Vec<rich_rs::Segment>| -> usize {
             let text: String = line.iter().map(|seg| seg.text.as_ref()).collect();
             text.len() - text.trim_start().len()
         };
         // block_width = 4 → uniform left pad = (10 - 4) / 2 = 3 for BOTH lines.
+        assert_eq!(offset, (3, 0), "block offset reported for hit-testing");
         assert_eq!(leading(&out[0]), 3, "widest line offset by the block pad");
         assert_eq!(
             leading(&out[1]),

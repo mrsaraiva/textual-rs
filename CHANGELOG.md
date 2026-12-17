@@ -164,6 +164,44 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
 - **`Pilot::press_event(KeyEvent)`** injects a raw crossterm key event
   (including `kind` and `state`) in `run_test`.
 
+### Added: Markdown text selection (Python parity)
+
+In Python every Markdown block is a `Static`, so a drag over a `Markdown`
+selects its text. The Rust blocks now take part in screen text selection
+and return Python's text:
+
+- Headings, paragraphs, list item text and table cells select their plain
+  text. Positions come from the same rich word wrap the block renders with.
+- Code fences select the code, one row per line.
+- Block quotes select the quoted paragraphs, without the quote bars.
+- A bullet selects its whole symbol, followed by a space, as Python's
+  `MarkdownBullet.get_selection` returns `(symbol, " ")`. A drag across two
+  list items gives `"one\n•  item"`.
+- The selection is painted with the `screen--selection` style. Rendering
+  without a selection is unchanged.
+
+New `Selectable::selection_ending()` (default `"\n"`): the text that follows
+a widget's selection when the screen joins text across widgets (the ending
+half of Python's `get_selection() -> (text, ending)`).
+
+### Fixed: Markdown link hit-testing over word-wrapped paragraphs
+
+Markdown paragraphs render through `rich_rs::Text`, which wraps at word
+boundaries, but the link hit-test folded the text at the character level. On
+a wrapped paragraph a click could miss a link or hit the wrong one. The
+hit-test now derives positions from the same wrap the render uses
+(`content::rich_text_line_sources`), which also serves Markdown text
+selection.
+
+### Fixed: text selection in widgets with `content-align`
+
+A drag over a widget whose content is moved by `content-align` (for example
+a centered `Static`, or the Markdown `h1`) selected the wrong characters,
+because pointer positions were mapped as if the text sat at the top left of
+the content box. The runtime now records the block offset that
+`content-align` applies at render time and maps pointer positions through
+it, as Python does by reading offsets from the aligned strip.
+
 ### Added: App and Screen `ALLOW_SELECT` switches
 
 Python gates text selection on `widget.allow_select and
