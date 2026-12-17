@@ -7,6 +7,31 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: kitty keyboard protocol controls (Python 8.2.7 / 8.2.8)
+
+- **`TEXTUAL_DISABLE_KITTY_KEY=1`** turns kitty keyboard protocol support off
+  entirely, as in Python Textual. It overrides `KeyboardProtocol::On` and
+  `TEXTUAL_KEYBOARD_PROTOCOL`.
+- **Support detection:** `KeyboardProtocol::Auto` (what `App` uses) now queries
+  the terminal (`CSI ? u` + `CSI c`) and pushes the enhancement flags only when
+  the terminal answers the kitty query. Before, Auto always pushed them.
+- **`TEXTUAL_KEYBOARD_PROTOCOL=all`** (opt-in) also requests "report all keys
+  as escape codes" plus "report alternate keys". Modifier-only presses are then
+  reported as `left_shift`, `right_alt` and so on, with no text. Key
+  translation rebuilds the typed letter from the unshifted codepoint plus the
+  SHIFT and caps-lock bits, so plain text still reaches `Input` and `TextArea`
+  as characters. It is not the default because crossterm (0.28 and the latest
+  0.29) cannot parse the kitty "associated text" field that Python requests,
+  so AltGr, dead-key and compose text cannot be recovered in that mode. The
+  Python 8.2.8 multiple-codepoint text fix is part of that same field.
+- **Key identity fixes** (any kitty mode): modifier keys no longer carry their
+  own modifier (`left_alt`, not `alt+left_alt`). `shift+space` keeps its Shift
+  (Python). An uppercase letter in a ctrl/alt/super chord implies Shift, so
+  `ctrl+shift+a` keeps its identity when the terminal reports the shifted
+  letter.
+- **`Pilot::press_event(KeyEvent)`** injects a raw crossterm key event
+  (including `kind` and `state`) in `run_test`.
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and

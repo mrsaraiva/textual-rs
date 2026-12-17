@@ -2,13 +2,14 @@ use std::io::{self, Write};
 
 use crossterm::event::{
     DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::{cursor, execute, terminal};
 
 #[cfg(feature = "trace")]
 use tracing::debug;
 
+use crate::driver::kitty::{KittyKeyPlan, kitty_key_plan_from_env};
 use crate::driver::{DriverOptions, KeyboardProtocol, PointerShape, Size};
 
 use super::{CapabilityProfile, PlatformDriver};
@@ -22,7 +23,7 @@ impl PlatformDriver for WindowsPlatformDriver {
         options: DriverOptions,
         keyboard_protocol: KeyboardProtocol,
     ) -> io::Result<bool> {
-        let enable_keyboard = detect_kitty_keyboard_support(keyboard_protocol);
+        let kitty_plan = kitty_key_plan_from_env(keyboard_protocol);
 
         #[cfg(feature = "trace")]
         debug!(
@@ -30,7 +31,7 @@ impl PlatformDriver for WindowsPlatformDriver {
             enable_pointer_shapes = options.enable_pointer_shapes,
             enable_focus_change = options.enable_focus_change,
             keyboard_protocol = ?keyboard_protocol,
-            enable_keyboard,
+            kitty_plan = ?kitty_plan,
             "driver.start.windows"
         );
 
@@ -59,14 +60,23 @@ impl PlatformDriver for WindowsPlatformDriver {
             }
         }
 
-        let keyboard_enhanced = if enable_keyboard {
-            execute!(
+        // Auto mode probes (`CSI ? u` + `CSI c`) and only pushes flags when the
+        // terminal answers the kitty query. The probe runs after raw mode so the
+        // replies are consumed by crossterm's reader instead of being echoed.
+        let level = match kitty_plan {
+            KittyKeyPlan::Off => None,
+            KittyKeyPlan::Force(level) => Some(level),
+            KittyKeyPlan::Probe(level) => terminal::supports_keyboard_enhancement()
+                .unwrap_or(false)
+                .then_some(level),
+        };
+        let keyboard_enhanced = match level {
+            Some(level) => execute!(
                 std::io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                PushKeyboardEnhancementFlags(level.flags())
             )
-            .is_ok()
-        } else {
-            false
+            .is_ok(),
+            None => false,
         };
 
         Ok(keyboard_enhanced)
@@ -150,7 +160,7 @@ pub(crate) fn capability_profile() -> CapabilityProfile {
         supports_dim_reliably: false,
         supports_reverse_reliably: false,
         supports_pointer_shapes: detect_pointer_shapes_enabled(),
-        supports_kitty_keyboard: detect_kitty_keyboard_support(KeyboardProtocol::Auto),
+        supports_kitty_keyboard: kitty_key_plan_from_env(KeyboardProtocol::Auto).may_enable(),
         supports_focus_change: true,
         requires_mode_reassert_on_resize: true,
     }
@@ -164,27 +174,6 @@ pub(crate) fn detect_pointer_shapes_enabled() -> bool {
 
     // Conservative default on Windows; opt in via TEXTUAL_POINTER_SHAPES=on.
     false
-}
-
-pub(crate) fn detect_kitty_keyboard_support(protocol: KeyboardProtocol) -> bool {
-    match protocol {
-        KeyboardProtocol::Off => false,
-        KeyboardProtocol::On => true,
-        KeyboardProtocol::Auto => detect_kitty_keyboard_support_auto(),
-    }
-}
-
-fn detect_kitty_keyboard_support_auto() -> bool {
-    if let Ok(value) = std::env::var("TEXTUAL_KEYBOARD_PROTOCOL") {
-        let v = value.to_lowercase();
-        match v.as_str() {
-            "off" | "0" | "false" => return false,
-            "on" | "1" | "true" => return true,
-            _ => {}
-        }
-    }
-    // Auto mode is probe-first: attempt enable and rely on command success/failure.
-    true
 }
 
 fn restore_terminal_best_effort() {

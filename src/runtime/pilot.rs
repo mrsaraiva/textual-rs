@@ -83,6 +83,16 @@ impl<'a> Pilot<'a> {
         self.press(&[key])
     }
 
+    /// Inject a raw crossterm [`KeyEvent`] exactly as the terminal reader
+    /// would deliver it (including `kind` and `state`), then advance to idle.
+    ///
+    /// Useful for terminal-protocol cases [`Pilot::press`] cannot spell, such
+    /// as kitty "report all keys" events (modifier-only presses, caps-lock
+    /// state, release events).
+    pub fn press_event(&mut self, event: KeyEvent) -> Result<()> {
+        self.app.headless_inject_key(self.root, event)
+    }
+
     /// Simulate a left-click on the widget matched by `selector`, at the centre
     /// of its rendered region. Mirrors `pilot.click(selector)`.
     pub fn click(&mut self, selector: &str) -> Result<()> {
