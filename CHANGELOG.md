@@ -18,20 +18,29 @@ until the API stabilizes.
   changes. The filter follows the live native-ANSI mode (Python picks it once
   at startup).
 
-### Fixed: native ANSI mode emits CSS `ansi_*` colors as ANSI (Python `Color.ansi`)
+### Fixed: CSS `ansi_*` colors follow Python `Color.ansi` in native and truecolor mode
 
 - **`style::Color` carries an ANSI tag** (`pub ansi: Option<AnsiColor>`,
   Python `Color.ansi`): `ansi_blue` .. `ansi_bright_white` parse to
   `Color::ansi_standard(n)` (their usual RGB plus the tag) and `ansi_default`
-  to `Color::ansi_default()` (still transparent RGBA). **Breaking:** struct
+  to `Color::ansi_default()` (Python `Color(0, 0, 0, ansi=-1)`: opaque RGBA
+  that still never paints a surface of its own). **Breaking:** struct
   literals of `Color` need the new field (use `Color::rgb`/`rgba_f`).
-- In native-ANSI mode (`App::native_ansi_color`) tagged colors are emitted
-  natively: SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49
-  for `ansi_default`. An ANSI color wins the blend it is the top color of, as
-  in Python (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
+- Tagged colors are emitted as ANSI colors in both modes, with Python's
+  mode-independent blend rules: an ANSI color wins the blend it is the top
+  color of (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
   default even over a painted parent), and `tint` leaves ANSI colors alone.
-- Truecolor output is unchanged: the tag never alters RGB or alpha math and
-  is only read at emission in native mode.
+- In native-ANSI mode (`App::native_ansi_color`) they reach the terminal as
+  SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49 for
+  `ansi_default`.
+- In truecolor mode the ANSI-to-truecolor filter (Python `ANSIToTruecolor`)
+  now maps them through the terminal theme, MONOKAI when dark and ALABASTER
+  when light, and maps `ansi_default` to that theme's foreground/background
+  (`#d9d9d9` / `#0c0c0c` dark, `#000000` / `#f7f7f7` light). **Changed
+  output:** `ansi_blue` used to render as `#000080` in truecolor and now
+  renders as Python's `#9d65ff`; `ansi_default` used to be transparent and
+  now renders as the theme default color. Only CSS that names `ansi_*`
+  colors, or an ANSI theme with `ansi_color = false`, is affected.
 - ANSI themes (`ansi-dark`, `ansi-light`) now generate their tokens with a
   port of Python `ColorSystem._generate_ansi` (`$primary` is `ansi_blue`,
   `$text`/`$foreground` are `ansi_default`, `$surface`/`$panel` are

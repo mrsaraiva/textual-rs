@@ -117,11 +117,6 @@ Non-blocking items noted during the 1.1.0 release:
 
 Added during the 1.2 upstream sync (2026-12-16):
 
-- **Truecolor `ansi_*` colors skip the ANSI terminal theme:** in truecolor mode Python's
-  `ANSIToTruecolor` filter maps CSS `ansi_*` colors (and `ansi_default`) through MONOKAI /
-  ALABASTER. Rust keeps emitting their `COLOR_NAME_TO_RGB` values, with `ansi_default`
-  transparent, so truecolor output of `ansi_*` names is unchanged. This only shows for `ansi_*`
-  names in user CSS, or an ANSI theme with `ansi_color = false`. Native mode matches Python.
 - **ANSI theme text-style variables:** `generate_ansi_tokens` ports the color half of Python's
   `_generate_ansi`; its text-style entries (`button-focus-text-style: b reverse`,
   `input-cursor-text-style`, ...) are not applied yet.

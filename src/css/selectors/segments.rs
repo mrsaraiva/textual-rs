@@ -33,11 +33,11 @@ pub(crate) fn apply_style_to_segments(
     // own-surface test the `background-tint` pass below uses.
     let terminal_default_surface = if style.text_opacity.is_some_and(|o| o < 100)
         && super::context::native_ansi_active()
-        && style.bg.is_none_or(|bg| bg.a <= 0.0)
+        && style.bg.is_none_or(|bg| !bg.paints_surface())
         && super::resolver::current_composited_background_is_default().unwrap_or_else(|| {
             parent_style_bg
                 .or(fallback_bg)
-                .is_none_or(|bg| bg.a <= 0.0)
+                .is_none_or(|bg| !bg.paints_surface())
         }) {
         Some(
             parent_bg
@@ -298,7 +298,10 @@ pub(crate) fn apply_style_to_segments(
 /// content — e.g. rich renderables such as `rich_rs::markdown::Markdown` —
 /// paints the exact same RGB cells as Python. Standard colors map through the
 /// active ANSI terminal theme (MONOKAI when dark, ALABASTER when light);
-/// 8-bit colors map through rich's fixed 256-color palette.
+/// 8-bit colors map through rich's fixed 256-color palette. CSS `ansi_*`
+/// colors are emitted in the same indexed form (`style::Color::ansi`), and the
+/// terminal default (`ansi_default`) maps to the theme's foreground or
+/// background color.
 ///
 /// Mirroring Python's `enabled=not app.native_ansi_color`, the pass is skipped
 /// when the app runs in native-ANSI mode (`:ansi` runtime pseudo, resolved by
@@ -324,13 +327,13 @@ pub(crate) fn apply_ansi_truecolor_to_segments(segments: Segments) -> Segments {
             };
             let mut changed = false;
             if let Some(color) = style.color {
-                if let Some(rgb) = crate::style::ansi_simple_to_truecolor(color, dark) {
+                if let Some(rgb) = crate::style::ansi_simple_to_truecolor(color, dark, true) {
                     style.color = Some(rgb);
                     changed = true;
                 }
             }
             if let Some(bgcolor) = style.bgcolor {
-                if let Some(rgb) = crate::style::ansi_simple_to_truecolor(bgcolor, dark) {
+                if let Some(rgb) = crate::style::ansi_simple_to_truecolor(bgcolor, dark, false) {
                     style.bgcolor = Some(rgb);
                     changed = true;
                 }
@@ -517,7 +520,7 @@ mod ansi_truecolor_tests {
     /// Truecolor and Default colors pass through untouched; the `:ansi`
     /// native-ANSI mode disables the filter (Python `enabled=not ansi_color`).
     #[test]
-    fn rgb_default_and_native_ansi_are_untouched() {
+    fn rgb_is_untouched_and_default_maps_to_theme_fg_bg() {
         let _guard = super::super::context::set_app_runtime_pseudos(
             super::super::context::AppRuntimePseudos {
                 dark: true,
@@ -530,7 +533,24 @@ mod ansi_truecolor_tests {
             Some(SimpleColor::Default),
         )));
         assert_eq!(out.color, Some(rgb));
-        assert_eq!(out.bgcolor, Some(SimpleColor::Default));
+        // Python `get_truecolor(MONOKAI, foreground=False)`: the theme background.
+        assert_eq!(out.bgcolor, Some(SimpleColor::Rgb { r: 12, g: 12, b: 12 }));
+        let out = first_style(apply_ansi_truecolor_to_segments(styled(
+            Some(SimpleColor::Default),
+            None,
+        )));
+        assert_eq!(out.color, Some(SimpleColor::Rgb { r: 217, g: 217, b: 217 }));
+
+        let _guard = super::super::context::set_app_runtime_pseudos(
+            super::super::context::AppRuntimePseudos::default(),
+        );
+        let out = first_style(apply_ansi_truecolor_to_segments(styled(
+            Some(SimpleColor::Default),
+            Some(SimpleColor::Default),
+        )));
+        // ALABASTER (light): black foreground on #f7f7f7.
+        assert_eq!(out.color, Some(SimpleColor::Rgb { r: 0, g: 0, b: 0 }));
+        assert_eq!(out.bgcolor, Some(SimpleColor::Rgb { r: 247, g: 247, b: 247 }));
 
         let _guard = super::super::context::set_app_runtime_pseudos(
             super::super::context::AppRuntimePseudos {

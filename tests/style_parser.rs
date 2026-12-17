@@ -149,7 +149,7 @@ fn parse_color_like_supports_transparent_and_ansi_names() {
         parse_color_like("ansi_default"),
         Some(Color {
             ansi: Some(AnsiColor::Default),
-            ..Color::rgba(0, 0, 0, 0)
+            ..Color::rgb(0, 0, 0)
         })
     );
     assert_eq!(
