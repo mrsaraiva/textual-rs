@@ -7,6 +7,19 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: apps in one process no longer share UI-thread state
+
+- **`App::call_from_thread`** uses a bridge per running app instead of one
+  process-wide slot. Worker threads spawned by the runtime marshal onto the
+  app that spawned them. Threads an app spawns by hand still reach the live
+  event loop. Parallel `run_test`s no longer trip the "WidgetCommand enqueued
+  off the UI thread" debug assert or misroute `MarkdownStream` writes.
+- **The active theme** (and its `$token` map and style-cache generation) is
+  now per UI thread, as Python keeps it per `App`. Switching theme in one app
+  no longer recolours another app in the same process. The theme catalog
+  (`register_theme`) stays process-wide.
+- `cargo test --lib` is now clean with default parallelism.
+
 ### Added: kitty keyboard protocol controls (Python 8.2.7 / 8.2.8)
 
 - **`TEXTUAL_DISABLE_KITTY_KEY=1`** turns kitty keyboard protocol support off

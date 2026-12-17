@@ -17,8 +17,8 @@
 //! active, [`active_token`] / [`active_auto_token`] consult the generated map for
 //! that theme instead.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::style::{
@@ -434,32 +434,60 @@ fn insert_or_var(
 }
 
 // ---------------------------------------------------------------------------
-// Global registry + active theme
+// Theme catalog (process-wide) + active theme (per UI thread)
 // ---------------------------------------------------------------------------
+//
+// The catalog of named themes is process-wide, like a class registry. The
+// *active* theme (and its generated token map) is app state: Python keeps it
+// on the `App` instance. Style resolution in textual-rs runs on the app's UI
+// thread against thread-local state (style context, computed-style cache), so
+// the active theme lives there too. Two apps on two threads (for example
+// parallel `run_test`s) therefore never see each other's theme switches or
+// cache invalidations.
 
 struct Registry {
     themes: HashMap<String, NamedTheme>,
+}
+
+/// The active theme of the current (UI) thread.
+#[derive(Default)]
+struct ActiveTheme {
     /// Name of the active theme, or `None` for the default (`textual-dark`)
     /// resolution path in `style.rs`.
-    active: Option<String>,
+    name: Option<String>,
     /// Generated token map for the active theme (empty when default is active).
-    active_tokens: HashMap<String, Color>,
+    tokens: HashMap<String, Color>,
+    /// Counter bumped every time the active design-token map changes (theme
+    /// switch, or re-generation of the active theme's tokens). The computed
+    /// style cache reads this so a theme change invalidates cached `$token`
+    /// colours: the Rust analogue of Python `App._invalidate_css` driven by
+    /// `_watch_theme`.
+    generation: u64,
 }
 
-/// Monotonic counter bumped every time the active design-token map changes
-/// (theme switch, or re-generation of the active theme's tokens). The computed
-/// style cache reads this so a theme change invalidates cached `$token` colours
-/// — the Rust analogue of Python `App._invalidate_css` driven by `_watch_theme`.
-static THEME_GENERATION: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static ACTIVE_THEME: RefCell<ActiveTheme> = RefCell::new(ActiveTheme::default());
+}
 
-/// Current active-theme generation. Bumped by [`set_active_theme`] /
-/// [`register_theme`] whenever the resolved token map changes.
+/// Current active-theme generation of this thread. Bumped by
+/// [`set_active_theme`] / [`register_theme`] whenever the resolved token map
+/// changes.
 pub(crate) fn theme_generation() -> u64 {
-    THEME_GENERATION.load(Ordering::Relaxed)
+    ACTIVE_THEME.with(|active| active.borrow().generation)
 }
 
-fn bump_theme_generation() {
-    THEME_GENERATION.fetch_add(1, Ordering::Relaxed);
+/// Install a new active theme on this thread and bump the generation.
+fn install_active(name: Option<String>, tokens: HashMap<String, Color>) {
+    ACTIVE_THEME.with(|active| {
+        let mut active = active.borrow_mut();
+        active.name = name;
+        active.tokens = tokens;
+        active.generation = active.generation.wrapping_add(1);
+    });
+}
+
+fn active_name() -> Option<String> {
+    ACTIVE_THEME.with(|active| active.borrow().name.clone())
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -469,30 +497,29 @@ fn registry() -> &'static Mutex<Registry> {
         for theme in builtin_themes() {
             themes.insert(theme.name.clone(), theme);
         }
-        Mutex::new(Registry {
-            themes,
-            active: None,
-            active_tokens: HashMap::new(),
-        })
+        Mutex::new(Registry { themes })
     })
 }
 
 /// Register (or replace) a named theme.
+///
+/// If the replaced theme is active on the calling thread, its tokens are
+/// regenerated there.
 pub fn register_theme(theme: NamedTheme) {
-    let mut reg = registry().lock().unwrap();
     let name = theme.name.clone();
-    reg.themes.insert(name.clone(), theme);
-    // If the replaced theme is currently active, regenerate its tokens.
-    if reg.active.as_deref() == Some(name.as_str()) {
-        let regenerated = reg.themes.get(&name).unwrap().generate();
-        reg.active_tokens = regenerated;
-        bump_theme_generation();
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .themes
+        .insert(name.clone(), theme.clone());
+    if active_name().as_deref() == Some(name.as_str()) {
+        install_active(Some(name), theme.generate());
     }
 }
 
 /// Names of all registered themes, sorted.
 pub fn available_theme_names() -> Vec<String> {
-    let reg = registry().lock().unwrap();
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     let mut names: Vec<String> = reg.themes.keys().cloned().collect();
     names.sort();
     names
@@ -500,71 +527,72 @@ pub fn available_theme_names() -> Vec<String> {
 
 /// Look up a registered theme by name.
 pub fn get_theme(name: &str) -> Option<NamedTheme> {
-    let reg = registry().lock().unwrap();
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     reg.themes.get(name).cloned()
 }
 
-/// The currently active theme name (`textual-dark` if the default path is in use).
+/// The theme active on the calling thread (`textual-dark` if the default path
+/// is in use).
 pub fn active_theme_name() -> String {
-    let reg = registry().lock().unwrap();
-    reg.active
-        .clone()
-        .unwrap_or_else(|| "textual-dark".to_string())
+    active_name().unwrap_or_else(|| "textual-dark".to_string())
 }
 
-/// Activate a named theme. Returns `false` if no such theme is registered.
+/// Activate a named theme on the calling (UI) thread. Returns `false` if no
+/// such theme is registered.
 ///
-/// When the activated theme is the default `textual-dark`, the global override
-/// is cleared so the hand-tuned static path in `style.rs` is used (preserving
+/// When the activated theme is the default `textual-dark`, the override is
+/// cleared so the hand-tuned static path in `style.rs` is used (preserving
 /// the calibrated goldens).
 pub fn set_active_theme(name: &str) -> bool {
-    let mut reg = registry().lock().unwrap();
-    let Some(theme) = reg.themes.get(name).cloned() else {
+    let Some(theme) = get_theme(name) else {
         return false;
     };
     // No-op if already active (don't churn the token map / generation).
+    let current = active_name();
     let already_active = if name == "textual-dark" {
-        reg.active.is_none()
+        current.is_none()
     } else {
-        reg.active.as_deref() == Some(name)
+        current.as_deref() == Some(name)
     };
     if already_active {
         return true;
     }
     if name == "textual-dark" {
-        reg.active = None;
-        reg.active_tokens = HashMap::new();
+        install_active(None, HashMap::new());
     } else {
-        reg.active = Some(name.to_string());
-        reg.active_tokens = theme.generate();
+        // Generate outside any borrow: generation parses colours, which may
+        // consult the active token map.
+        let tokens = theme.generate();
+        install_active(Some(name.to_string()), tokens);
     }
-    bump_theme_generation();
     true
 }
 
 /// Resolve a design token (e.g. `primary`, `text-error`) against the active
 /// non-default theme. Returns `None` when the default path should be used.
 pub(crate) fn active_token(name: &str) -> Option<Color> {
-    let reg = registry().lock().unwrap();
-    reg.active.as_ref()?;
-    if let Some(color) = reg.active_tokens.get(name).copied() {
-        return Some(color);
-    }
-    // Derived `-muted` for any base color not pre-generated.
-    if let Some(base) = name.strip_suffix("-muted") {
-        if let (Some(c), Some(bg)) = (
-            reg.active_tokens.get(base).copied(),
-            reg.active_tokens.get("background").copied(),
-        ) {
-            return Some(blend_interp(c, bg, 0.7));
+    ACTIVE_THEME.with(|active| {
+        let active = active.borrow();
+        active.name.as_ref()?;
+        if let Some(color) = active.tokens.get(name).copied() {
+            return Some(color);
         }
-    }
-    // Active theme present but token unknown: don't fall back to the dark
-    // static table (which would mix two themes). `$text`/`$text-muted` etc.
-    // resolve through the `auto NN%` path in `style.rs`, which is
-    // theme-independent (alpha-only), so a miss here is expected only for the
-    // handful of `auto` tokens and is handled there.
-    None
+        // Derived `-muted` for any base color not pre-generated.
+        if let Some(base) = name.strip_suffix("-muted") {
+            if let (Some(c), Some(bg)) = (
+                active.tokens.get(base).copied(),
+                active.tokens.get("background").copied(),
+            ) {
+                return Some(blend_interp(c, bg, 0.7));
+            }
+        }
+        // Active theme present but token unknown: don't fall back to the dark
+        // static table (which would mix two themes). `$text`/`$text-muted` etc.
+        // resolve through the `auto NN%` path in `style.rs`, which is
+        // theme-independent (alpha-only), so a miss here is expected only for
+        // the handful of `auto` tokens and is handled there.
+        None
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,5 +1090,48 @@ mod tests {
         // Variable overrides.
         assert_eq!(rgb_of(&tokens, "footer-background"), hexrgb("#268bd2"));
         assert_eq!(rgb_of(&tokens, "footer-key-foreground"), hexrgb("#fdf6e3"));
+    }
+
+    /// The active theme is per UI thread: switching it on one thread (one app)
+    /// neither re-colours `$tokens` nor bumps the style-cache generation on
+    /// another thread running its own app. Before, a parallel test switching
+    /// themes made unrelated tests' `$primary` resolve to the wrong theme and
+    /// invalidated their frozen style captures.
+    #[test]
+    fn active_theme_is_scoped_to_the_calling_thread() {
+        let primary = || {
+            crate::style::parse_color_like("$primary")
+                .map(|c| (c.r, c.g, c.b))
+                .expect("$primary resolves")
+        };
+        let default_primary = std::thread::spawn(primary).join().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let switcher = {
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                assert!(set_active_theme("nord"));
+                barrier.wait(); // theme switched
+                barrier.wait(); // observer checked
+                let switched = primary();
+                assert!(set_active_theme("textual-dark"));
+                switched
+            })
+        };
+        let observer = {
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let generation = theme_generation();
+                barrier.wait();
+                let seen = (primary(), active_theme_name(), theme_generation());
+                barrier.wait();
+                (seen, generation)
+            })
+        };
+        let switched = switcher.join().unwrap();
+        let ((observed, name, generation_after), generation_before) = observer.join().unwrap();
+        assert_ne!(switched, default_primary, "nord re-colours its own thread");
+        assert_eq!(observed, default_primary, "other thread keeps its theme");
+        assert_eq!(name, "textual-dark");
+        assert_eq!(generation_after, generation_before);
     }
 }
