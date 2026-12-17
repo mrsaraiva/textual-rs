@@ -1,6 +1,10 @@
 AddTaskScreen {
     align: center middle;
     background: $surface;
+}
+
+#dialog {
+    background: $surface;
     border: thick $primary;
     width: 60;
     height: auto;

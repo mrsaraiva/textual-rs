@@ -6,7 +6,7 @@ use crate::style::{
     OverlayMode, Pointer, Position, PropertyTransition, Scalar, ScrollbarGutter,
     ScrollbarVisibility, Split, Style, StyleProperty, TextAlign, TextOverflow, TextStyleFlags,
     TextWrap, Tint, TransitionTiming, VerticalAlign, Visibility, parse_auto_color_like,
-    parse_color_like, resolve_text_style_token_flags,
+    expand_text_style_variables, parse_color_like, resolve_text_style_token_flags,
 };
 
 use super::ast::{Combinator, PseudoClass, SelectorChain, StyleRule, StyleSelector, StyleSheet};
@@ -2189,6 +2189,8 @@ fn parse_color_like_with_alpha(value: &str) -> Option<(crate::style::Color, Opti
 
 /// Parse link-style value with token resolution and `not` negation support.
 fn parse_link_style_value(value: &str) -> Option<TextStyleFlags> {
+    let value = expand_text_style_variables(value);
+    let value = value.as_ref();
     let mut flags = TextStyleFlags::default();
     let mut any = false;
     let mut pending_not = false;
@@ -2237,6 +2239,8 @@ fn parse_link_style_value(value: &str) -> Option<TextStyleFlags> {
 }
 
 fn parse_text_style_flags(value: &str) -> Option<TextStyleFlags> {
+    let value = expand_text_style_variables(value);
+    let value = value.as_ref();
     let mut flags = TextStyleFlags::default();
     let mut any = false;
     for token in value.split([' ', ',', '|']) {
@@ -2245,7 +2249,7 @@ fn parse_text_style_flags(value: &str) -> Option<TextStyleFlags> {
             continue;
         }
         match token.to_lowercase().as_str() {
-            "bold" => {
+            "bold" | "b" => {
                 flags.bold = true;
                 any = true;
             }
@@ -2253,11 +2257,11 @@ fn parse_text_style_flags(value: &str) -> Option<TextStyleFlags> {
                 flags.dim = true;
                 any = true;
             }
-            "italic" => {
+            "italic" | "i" => {
                 flags.italic = true;
                 any = true;
             }
-            "underline" => {
+            "underline" | "u" => {
                 flags.underline = true;
                 any = true;
             }
@@ -2279,6 +2283,8 @@ fn parse_text_style_flags(value: &str) -> Option<TextStyleFlags> {
 }
 
 fn parse_text_style_shorthand_into_style(style: &mut Style, value: &str, is_important: bool) {
+    let value = expand_text_style_variables(value);
+    let value = value.as_ref();
     let mut pending_not = false;
     for token in value.split([' ', ',', '|']) {
         let token = token.trim().to_ascii_lowercase();

@@ -54,7 +54,7 @@ impl<R> Tint<R> {
         //
         // In native-ANSI mode Python's `tint` returns the base unchanged when
         // either color is an ANSI color (there is no RGB to blend).
-        if base.emits_native_ansi() || tint.emits_native_ansi() {
+        if base.ansi.is_some() || tint.ansi.is_some() {
             return base;
         }
         tint.blend_over_float(base, percent as f32 / 100.0)

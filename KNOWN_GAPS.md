@@ -117,19 +117,6 @@ Non-blocking items noted during the 1.1.0 release:
 
 Added during the 1.2 upstream sync (2026-12-16):
 
-- **Screen ports with a type-doubling body:** `modal01`/`modal02`/`modal03` (`QuitScreen`) and
-  `coldapp_kanban` (`AddTaskScreen`) still mount a body widget that claims the screen's CSS type,
-  so screen-type rules apply to both the screen node and the body. Idempotent for the modal ports
-  (only `align`), but `AddTaskScreen` also carries `border`/`width`/`background` that land on both
-  nodes. Move them to `Screen::compose_children` like `questions01`.
-- **Truecolor `ansi_*` colors skip the ANSI terminal theme:** in truecolor mode Python's
-  `ANSIToTruecolor` filter maps CSS `ansi_*` colors (and `ansi_default`) through MONOKAI /
-  ALABASTER. Rust keeps emitting their `COLOR_NAME_TO_RGB` values, with `ansi_default`
-  transparent, so truecolor output of `ansi_*` names is unchanged. This only shows for `ansi_*`
-  names in user CSS, or an ANSI theme with `ansi_color = false`. Native mode matches Python.
-- **ANSI theme text-style variables:** `generate_ansi_tokens` ports the color half of Python's
-  `_generate_ansi`; its text-style entries (`button-focus-text-style: b reverse`,
-  `input-cursor-text-style`, ...) are not applied yet.
 - **Kitty "report all keys" is opt-in, not the default (crossterm limit):** Python 8.2.7 pushes
   kitty flags 1|8|16 (disambiguate, report all keys, report associated text). crossterm 0.28 and
   the latest 0.29 have no `REPORT_ASSOCIATED_TEXT` and their CSI-u parser drops the text field,

@@ -375,7 +375,7 @@ pub(crate) fn current_composited_background() -> Option<crate::style::Color> {
 /// in which `current_composited_background` returns `None`).
 pub(crate) fn current_composited_background_is_default() -> Option<bool> {
     let fallback_clear =
-        crate::style::parse_color_like("$background").is_none_or(|c| c.a <= 0.0);
+        crate::style::parse_color_like("$background").is_none_or(|c| !c.paints_surface());
     STYLE_STACK.with(|stack| {
         let stack = stack.borrow();
         let mut saw_background = false;
@@ -383,7 +383,7 @@ pub(crate) fn current_composited_background_is_default() -> Option<bool> {
         for style in stack.iter() {
             if let Some(bg) = style.bg {
                 saw_background = true;
-                if bg.a > 0.0 || style.background_tint.is_some() {
+                if bg.paints_surface() || style.background_tint.is_some() {
                     clear = false;
                 }
             }

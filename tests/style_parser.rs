@@ -149,7 +149,7 @@ fn parse_color_like_supports_transparent_and_ansi_names() {
         parse_color_like("ansi_default"),
         Some(Color {
             ansi: Some(AnsiColor::Default),
-            ..Color::rgba(0, 0, 0, 0)
+            ..Color::rgb(0, 0, 0)
         })
     );
     assert_eq!(
@@ -192,7 +192,8 @@ Label {
 }
 
 #[test]
-fn stylesheet_parser_markdown_h6_text_style_token_maps_to_dim() {
+fn stylesheet_parser_markdown_h6_text_style_token_maps_to_bold() {
+    // Python `ColorSystem._generate`: `markdown-h6-text-style` defaults to "bold".
     let css = r#"
 Label {
     text-style: $markdown-h6-text-style;
@@ -203,8 +204,8 @@ Label {
     assert_eq!(rules.len(), 1);
 
     let style = &rules[0].style();
-    assert_eq!(style.dim, Some(true));
-    assert_eq!(style.bold, None);
+    assert_eq!(style.bold, Some(true));
+    assert_eq!(style.dim, None);
     assert_eq!(style.italic, None);
     assert_eq!(style.underline, None);
     assert_eq!(style.reverse, None);

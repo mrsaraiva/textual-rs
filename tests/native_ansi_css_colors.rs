@@ -83,13 +83,15 @@ const fn rgb(r: u8, g: u8, b: u8) -> Option<SimpleColor> {
 /// The truecolor output these rows had before ANSI tags existed.
 fn assert_truecolor_textual_dark(app: &App) {
     assert!(!app.native_ansi_color());
-    assert_eq!(colors(app, BLUE), (rgb(255, 0, 0), rgb(0, 0, 128)));
-    // `ansi_default` is transparent in truecolor: the $background surface
-    // shows through for both fg and bg.
-    assert_eq!(colors(app, DEFAULT), (rgb(18, 18, 18), rgb(18, 18, 18)));
+    // Python `ANSIToTruecolor` maps ANSI colors through the dark terminal
+    // theme (MONOKAI): bright red #f4005f, blue #9d65ff.
+    assert_eq!(colors(app, BLUE), (rgb(244, 0, 95), rgb(157, 101, 255)));
+    // `ansi_default` maps to the MONOKAI foreground / background.
+    assert_eq!(colors(app, DEFAULT), (rgb(217, 217, 217), rgb(12, 12, 12)));
     assert_eq!(colors(app, PRIMARY), (rgb(224, 224, 224), rgb(1, 120, 212)));
-    // `ansi_blue 50%` blends its RGB over #121212.
-    assert_eq!(colors(app, HALF).1, rgb(9, 9, 73));
+    // Python `multiply_alpha` leaves ANSI blue untouched, so `ansi_blue 50%`
+    // is plain MONOKAI blue.
+    assert_eq!(colors(app, HALF).1, rgb(157, 101, 255));
 }
 
 #[test]
@@ -125,7 +127,7 @@ fn native_mode_emits_sgr_for_css_ansi_colors() {
 }
 
 #[test]
-fn truecolor_mode_keeps_rgb_output() {
+fn truecolor_mode_maps_css_ansi_colors_through_terminal_theme() {
     let _lock = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _restore = RestoreDefaultTheme;
     ProbeApp {
@@ -191,7 +193,8 @@ fn no_color_is_monochrome_in_truecolor_and_default_in_native_mode() {
         pilot.app_mut().set_css_runtime_pseudos(false, false, true);
         pilot.pause()?;
         let app = pilot.app();
-        assert_eq!(colors(app, BLUE), (rgb(54, 54, 54), rgb(9, 9, 9)));
+        // Monochrome runs after `ANSIToTruecolor`: gray of #f4005f / #9d65ff.
+        assert_eq!(colors(app, BLUE), (rgb(59, 59, 59), rgb(124, 124, 124)));
         assert_eq!(
             colors(app, PRIMARY),
             (rgb(224, 224, 224), rgb(101, 101, 101))

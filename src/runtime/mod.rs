@@ -3569,6 +3569,10 @@ impl App {
         }
         self.rebuild_base_from_active_theme();
         self.refresh_css_for_theme();
+        // Python `_watch_theme` -> `_invalidate_css` + `refresh_css`: every
+        // node restyles and the screen re-lays out and repaints, even when the
+        // switch happens outside an event handler (no handler repaint request).
+        self.pending_force_relayout = true;
         if changed {
             self.publish_theme_changed();
         }

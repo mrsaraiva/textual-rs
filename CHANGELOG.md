@@ -80,6 +80,33 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
   subscriptions are dropped when it unmounts and pruned at publish time when
   its screen is gone.
 
+### Fixed: text-style variables come from the active theme
+
+- `$block-cursor-text-style`, `$button-focus-text-style`,
+  `$input-cursor-text-style`, `$link-style`, `$link-style-hover` and
+  `$markdown-h1-text-style` .. `$markdown-h6-text-style` now resolve from the
+  active theme (`NamedTheme::generate_text_styles`), the text-style half of
+  Python's `ColorSystem.generate`. ANSI themes use the `_generate_ansi`
+  values (for example `link-style-hover: not underline`, `markdown-h3`
+  `none`, and `input-cursor-text-style: reverse` in `ansi-light`), and every
+  theme's `variables` override the defaults (nord and the other themes that
+  set `block-cursor-text-style: none` or `button-focus-text-style: reverse`).
+  Before, a fixed table ignored the theme.
+- Style-flag values accept Python's `b`, `i` and `u` abbreviations
+  (`text-style: b reverse`).
+- The truecolor defaults now match Python `ColorSystem._generate`:
+  `markdown-h4-text-style` is `bold underline` (was `italic`), `markdown-h5`
+  and `markdown-h6` are `bold` (were `italic` and `dim`), and
+  `link-style-hover` is `bold not underline`.
+
+### Fixed: `App::set_theme_by_name` repaints on its own
+
+- A theme switch now forces a full restyle, relayout and repaint, like
+  Python's `App.theme` watcher (`_invalidate_css` + `refresh_css`). Before,
+  a switch between two truecolor themes made outside an event handler (for
+  example from a `Pilot` test or a timer) re-parsed the CSS but left the
+  previous frame on screen until something else requested a repaint.
+
 ### Added: `NO_COLOR` support (Python `App.no_color`)
 
 - Setting `NO_COLOR` (any value) now enables the `:nocolor` pseudo-class and
@@ -91,25 +118,38 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
   changes. The filter follows the live native-ANSI mode (Python picks it once
   at startup).
 
-### Fixed: native ANSI mode emits CSS `ansi_*` colors as ANSI (Python `Color.ansi`)
+### Fixed: CSS `ansi_*` colors follow Python `Color.ansi` in native and truecolor mode
 
 - **`style::Color` carries an ANSI tag** (`pub ansi: Option<AnsiColor>`,
   Python `Color.ansi`): `ansi_blue` .. `ansi_bright_white` parse to
   `Color::ansi_standard(n)` (their usual RGB plus the tag) and `ansi_default`
-  to `Color::ansi_default()` (still transparent RGBA). **Breaking:** struct
+  to `Color::ansi_default()` (Python `Color(0, 0, 0, ansi=-1)`: opaque RGBA
+  that still never paints a surface of its own). **Breaking:** struct
   literals of `Color` need the new field (use `Color::rgb`/`rgba_f`).
-- In native-ANSI mode (`App::native_ansi_color`) tagged colors are emitted
-  natively: SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49
-  for `ansi_default`. An ANSI color wins the blend it is the top color of, as
-  in Python (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
+- Tagged colors are emitted as ANSI colors in both modes, with Python's
+  mode-independent blend rules: an ANSI color wins the blend it is the top
+  color of (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
   default even over a painted parent), and `tint` leaves ANSI colors alone.
-- Truecolor output is unchanged: the tag never alters RGB or alpha math and
-  is only read at emission in native mode.
+- In native-ANSI mode (`App::native_ansi_color`) they reach the terminal as
+  SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49 for
+  `ansi_default`.
+- In truecolor mode the ANSI-to-truecolor filter (Python `ANSIToTruecolor`)
+  now maps them through the terminal theme, MONOKAI when dark and ALABASTER
+  when light, and maps `ansi_default` to that theme's foreground/background
+  (`#d9d9d9` / `#0c0c0c` dark, `#000000` / `#f7f7f7` light). **Changed
+  output:** `ansi_blue` used to render as `#000080` in truecolor and now
+  renders as Python's `#9d65ff`; `ansi_default` used to be transparent and
+  now renders as the theme default color. Only CSS that names `ansi_*`
+  colors, or an ANSI theme with `ansi_color = false`, is affected.
 - ANSI themes (`ansi-dark`, `ansi-light`) now generate their tokens with a
   port of Python `ColorSystem._generate_ansi` (`$primary` is `ansi_blue`,
   `$text`/`$foreground` are `ansi_default`, `$surface`/`$panel` are
   transparent, shades repeat the base color) instead of the truecolor
   generator's LAB shades.
+- `ansi-dark` and `ansi-light` now carry Python's theme `variables`, which
+  were missing: block cursor, input cursor and selection, and screen
+  selection colors (plus, for `ansi-light`, `border`, `border-blurred`, the
+  scrollbar colors and `block-hover-background`).
 
 ### Added: `Screen::compose_children`
 
@@ -125,6 +165,10 @@ Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
 - `Screen::compose()` now has a default (an empty body) and is still used
   when `compose_children` is not overridden, so existing screens are
   unchanged.
+- The `modal01`/`modal02`/`modal03` (`QuitScreen`), `screen01`/`screen02`
+  (`BSOD`) and `coldapp_kanban` (`AddTaskScreen`) ports also compose their
+  children directly under the screen. The BSOD screens take the `BSOD` CSS
+  type and their `escape` binding on the screen itself, as in Python.
 
 ### Fixed: apps in one process no longer share UI-thread state
 
