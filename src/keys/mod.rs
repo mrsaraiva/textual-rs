@@ -36,16 +36,25 @@
 //!
 //! # Kitty keyboard protocol
 //!
-//! The terminal driver supports the Kitty
-//! keyboard protocol (mode 1: `DISAMBIGUATE_ESCAPE_CODES`) via a tri-state
+//! The terminal driver supports the Kitty keyboard protocol via a tri-state
 //! [`KeyboardProtocol`](crate::driver::KeyboardProtocol) setting:
 //!
-//! - **Off** (default): legacy terminal input.  Tab and Ctrl+I are
-//!   indistinguishable at the crossterm level.
-//! - **Auto**: probe-first behavior. The driver attempts to enable keyboard
-//!   enhancements and falls back if unsupported. Override with
-//!   `TEXTUAL_KEYBOARD_PROTOCOL=on|off`.
-//! - **On**: unconditionally push the enhancement flag.
+//! - **Off** (default for a bare driver): legacy terminal input.  Tab and
+//!   Ctrl+I are indistinguishable at the crossterm level.
+//! - **Auto** (what `App` uses): query the terminal (`CSI ? u`) and push
+//!   `DISAMBIGUATE_ESCAPE_CODES` only when it answers.
+//! - **On**: unconditionally push the enhancement flags.
+//!
+//! Environment overrides: `TEXTUAL_DISABLE_KITTY_KEY=1` turns the protocol off
+//! entirely (Python Textual's switch); `TEXTUAL_KEYBOARD_PROTOCOL=off|on|all`
+//! overrides Auto. `all` also requests "report all keys as escape codes" plus
+//! "report alternate keys", so modifier-only presses (`left_shift`, ...) are
+//! reported. In that mode text keys arrive as unshifted codepoints with SHIFT
+//! and caps-lock bits; [`KeyEventData::from_crossterm`] rebuilds the typed
+//! letter from them and strips the redundant modifier from modifier keys.
+//! Python Textual also requests "report associated text", which crossterm
+//! (0.28 and 0.29) cannot parse, so AltGr, dead-key and compose text is not
+//! recoverable with `all`; that is why it is opt-in here.
 //!
 //! When the protocol is active, crossterm reports distinct key codes for
 //! Tab vs Ctrl+I, Enter vs Ctrl+M, etc., so the alias table above becomes
@@ -66,7 +75,7 @@
 //! The `examples/keys.rs` diagnostic harness is the recommended tool for
 //! verifying input behavior in any terminal environment.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers};
 use std::ops::Deref;
 
 // ---------------------------------------------------------------------------
@@ -140,7 +149,8 @@ impl Deref for KeyEventData {
 impl KeyEventData {
     /// Create a [`KeyEventData`] by normalizing a crossterm [`KeyEvent`].
     pub fn from_crossterm(raw: KeyEvent) -> Self {
-        let (key, character, is_printable) = normalize_key_code(raw.code, raw.modifiers);
+        let (code, modifiers) = resolve_kitty_key(raw.code, raw.modifiers, raw.state);
+        let (key, character, is_printable) = normalize_key_code(code, modifiers);
         Self {
             raw,
             key,
@@ -196,6 +206,72 @@ impl KeyEventData {
 // Normalization
 // ---------------------------------------------------------------------------
 
+/// Resolve the effective key for events reported through the kitty keyboard
+/// protocol, before canonical naming.
+///
+/// With "report all keys as escape codes" the terminal sends text keys as
+/// `CSI codepoint ; modifiers u`, so crossterm can hand us an unshifted
+/// lowercase codepoint plus SHIFT and/or a caps-lock state bit, and modifier
+/// keys arrive as standalone presses carrying their own modifier bit. Python
+/// Textual reads the produced text from the "associated text" field, which
+/// crossterm cannot parse, so the text is reconstructed here:
+///
+/// - Modifier keys (`left_shift`, `right_alt`, ...) drop their modifiers: the
+///   modifier is redundant on a modifier key (Python
+///   `MODIFIER_FUNCTIONAL_KEYS`), and they never carry a character.
+/// - An alphabetic key with only SHIFT and/or caps lock resolves to the
+///   letter it types: SHIFT uppercases an unshifted codepoint, caps lock
+///   inverts the case, and SHIFT is then consumed (the letter encodes it).
+///
+/// Legacy and disambiguate-mode events never hit these paths (text keys
+/// arrive as already-shifted characters without a caps-lock state), so they
+/// normalize exactly as before.
+fn resolve_kitty_key(
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    state: KeyEventState,
+) -> (KeyCode, KeyModifiers) {
+    match code {
+        KeyCode::Modifier(_) => (code, KeyModifiers::NONE),
+        KeyCode::Char(ch)
+            if ch.is_alphabetic()
+                && !modifiers.intersects(
+                    KeyModifiers::CONTROL
+                        | KeyModifiers::ALT
+                        | KeyModifiers::SUPER
+                        | KeyModifiers::HYPER
+                        | KeyModifiers::META,
+                )
+                && (modifiers.contains(KeyModifiers::SHIFT)
+                    || state.contains(KeyEventState::CAPS_LOCK)) =>
+        {
+            let mut ch = ch;
+            if modifiers.contains(KeyModifiers::SHIFT) {
+                ch = single_char_case(ch, true);
+            }
+            if state.contains(KeyEventState::CAPS_LOCK) {
+                ch = single_char_case(ch, !ch.is_uppercase());
+            }
+            (KeyCode::Char(ch), modifiers - KeyModifiers::SHIFT)
+        }
+        _ => (code, modifiers),
+    }
+}
+
+/// Upper/lowercase `ch` when the mapping is a single char (e.g. not `ß`).
+fn single_char_case(ch: char, upper: bool) -> char {
+    let mut mapped = if upper {
+        ch.to_uppercase().collect::<Vec<_>>()
+    } else {
+        ch.to_lowercase().collect::<Vec<_>>()
+    };
+    if mapped.len() == 1 {
+        mapped.pop().unwrap_or(ch)
+    } else {
+        ch
+    }
+}
+
 /// Core normalization logic.  Maps a crossterm [`KeyCode`] + [`KeyModifiers`]
 /// to a canonical `(key_name, character, is_printable)` triple.
 fn normalize_key_code(code: KeyCode, modifiers: KeyModifiers) -> (String, Option<char>, bool) {
@@ -215,8 +291,13 @@ fn normalize_key_code(code: KeyCode, modifiers: KeyModifiers) -> (String, Option
             if ch.is_ascii_alphabetic() {
                 if ch.is_ascii_uppercase() {
                     if has_non_shift_modifier {
-                        // Non-shift modifier + uppercase keeps explicit Shift
-                        // in the canonical form, and normalizes the base key to lowercase.
+                        // Non-shift modifier + uppercase makes Shift explicit
+                        // in the canonical form, and normalizes the base key to
+                        // lowercase. crossterm drops SHIFT when the kitty
+                        // "alternate keys" field supplies the shifted letter
+                        // (`CSI 97:65;6u` -> Char('A') + CTRL), so the
+                        // uppercase letter itself implies Shift.
+                        mods.insert(KeyModifiers::SHIFT);
                         (ch.to_ascii_lowercase().to_string(), Some(ch))
                     } else {
                         // Shift+A -> "A" (Shift consumed by uppercase)
@@ -230,8 +311,11 @@ fn normalize_key_code(code: KeyCode, modifiers: KeyModifiers) -> (String, Option
                 (ch.to_string(), Some(ch))
             } else {
                 // Symbol / punctuation -- Shift already produced the
-                // character, so strip the modifier.
-                mods.remove(KeyModifiers::SHIFT);
+                // character, so strip the modifier. Whitespace keeps it
+                // (Python: `shift+space`), since Shift does not change it.
+                if !ch.is_whitespace() {
+                    mods.remove(KeyModifiers::SHIFT);
+                }
                 let name = character_to_key_name(ch);
                 (name, Some(ch))
             }
@@ -944,5 +1028,188 @@ mod tests {
         assert_eq!(normalize_key_list("a,right"), "a,right");
         // Alternatives are trimmed before normalization.
         assert_eq!(normalize_key_list(" ? , k "), "question_mark,k");
+    }
+
+    // -- Kitty keyboard protocol (report all keys / alternate keys) --
+    //
+    // Each case is the KeyEvent crossterm 0.28 produces for the given kitty
+    // sequence (see `parse_csi_u_encoded_key_code`), ported from Python
+    // tests/test_xterm_parser.py::test_keys.
+
+    fn kitty(code: KeyCode, modifiers: KeyModifiers, state: KeyEventState) -> KeyEventData {
+        KeyEventData::from_crossterm(KeyEvent {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            state,
+        })
+    }
+
+    fn kitty_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEventData {
+        kitty(code, modifiers, KeyEventState::NONE)
+    }
+
+    #[test]
+    fn kitty_python_key_vectors() {
+        use KeyModifiers as M;
+        // (python sequence, crossterm code, crossterm modifiers, expected key)
+        let cases: &[(&str, KeyCode, KeyModifiers, &str)] = &[
+            ("CSI 97;;97u", KeyCode::Char('a'), M::NONE, "a"),
+            ("CSI 97;2;65u", KeyCode::Char('a'), M::SHIFT, "A"),
+            ("CSI 97;3u", KeyCode::Char('a'), M::ALT, "alt+a"),
+            (
+                "CSI 97;4u",
+                KeyCode::Char('a'),
+                M::ALT | M::SHIFT,
+                "alt+shift+a",
+            ),
+            (
+                "CSI 120;7u",
+                KeyCode::Char('x'),
+                M::ALT | M::CONTROL,
+                "alt+ctrl+x",
+            ),
+            (
+                "CSI 57443;3u",
+                KeyCode::Modifier(crossterm::event::ModifierKeyCode::LeftAlt),
+                M::ALT,
+                "left_alt",
+            ),
+            ("CSI 127;3u", KeyCode::Backspace, M::ALT, "alt+backspace"),
+            ("CSI 27u", KeyCode::Esc, M::NONE, "escape"),
+            ("CSI 32;;32u", KeyCode::Char(' '), M::NONE, "space"),
+            ("CSI 32;2;32u", KeyCode::Char(' '), M::SHIFT, "shift+space"),
+        ];
+        for (seq, code, mods, expected) in cases {
+            assert_eq!(
+                kitty_key(*code, *mods).key,
+                *expected,
+                "sequence {seq} -> {code:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_plain_text_keys_still_carry_characters() {
+        // Report-all mode: `CSI 97u` -> Char('a'), `CSI 49u` -> Char('1').
+        let a = kitty_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(
+            (a.key.as_str(), a.character, a.is_printable),
+            ("a", Some('a'), true)
+        );
+        let one = kitty_key(KeyCode::Char('1'), KeyModifiers::NONE);
+        assert_eq!(one.character, Some('1'));
+        // Shift+a without the alternate-keys field: `CSI 97;2u`.
+        let upper = kitty_key(KeyCode::Char('a'), KeyModifiers::SHIFT);
+        assert_eq!(
+            (upper.key.as_str(), upper.character, upper.is_printable),
+            ("A", Some('A'), true)
+        );
+        // Shift+1 with alternate keys: `CSI 49:33;2u` -> crossterm Char('!'), SHIFT dropped.
+        let bang = kitty_key(KeyCode::Char('!'), KeyModifiers::NONE);
+        assert_eq!(
+            (bang.key.as_str(), bang.character),
+            ("exclamation_mark", Some('!'))
+        );
+        // Non-ASCII letter with shift: `CSI 1092;2u` (Cyrillic ef).
+        let ef = kitty_key(KeyCode::Char('\u{444}'), KeyModifiers::SHIFT);
+        assert_eq!(ef.character, Some('\u{424}'));
+        // Shift+space keeps its text.
+        let space = kitty_key(KeyCode::Char(' '), KeyModifiers::SHIFT);
+        assert_eq!((space.character, space.is_printable), (Some(' '), true));
+        // Enter / Tab / Backspace arrive as `CSI 13u` / `CSI 9u` / `CSI 127u`.
+        assert_eq!(kitty_key(KeyCode::Enter, KeyModifiers::NONE).key, "enter");
+        assert_eq!(kitty_key(KeyCode::Tab, KeyModifiers::NONE).key, "tab");
+        assert_eq!(
+            kitty_key(KeyCode::Backspace, KeyModifiers::NONE).key,
+            "backspace"
+        );
+    }
+
+    #[test]
+    fn kitty_caps_lock_resolves_letter_case() {
+        // Caps lock on, `a`: `CSI 97;65u` -> Char('a') + CAPS_LOCK state.
+        let caps = kitty(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+            KeyEventState::CAPS_LOCK,
+        );
+        assert_eq!((caps.key.as_str(), caps.character), ("A", Some('A')));
+        // Caps lock + shift with alternate keys: `CSI 97:65;66u` -> Char('A').
+        let caps_shift = kitty(
+            KeyCode::Char('A'),
+            KeyModifiers::NONE,
+            KeyEventState::CAPS_LOCK,
+        );
+        assert_eq!(
+            (caps_shift.key.as_str(), caps_shift.character),
+            ("a", Some('a'))
+        );
+        // Caps lock + shift without alternate keys: `CSI 97;66u`.
+        let caps_shift_plain = kitty(
+            KeyCode::Char('a'),
+            KeyModifiers::SHIFT,
+            KeyEventState::CAPS_LOCK,
+        );
+        assert_eq!(
+            (caps_shift_plain.key.as_str(), caps_shift_plain.character),
+            ("a", Some('a'))
+        );
+        // Caps lock does not affect digits or chords.
+        let digit = kitty(
+            KeyCode::Char('1'),
+            KeyModifiers::NONE,
+            KeyEventState::CAPS_LOCK,
+        );
+        assert_eq!(digit.character, Some('1'));
+        let chord = kitty(
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL,
+            KeyEventState::CAPS_LOCK,
+        );
+        assert_eq!((chord.key.as_str(), chord.character), ("ctrl+a", None));
+    }
+
+    #[test]
+    fn kitty_modifier_only_keys_are_not_text() {
+        use crossterm::event::ModifierKeyCode as Mk;
+        // crossterm sets the matching modifier bit on a modifier key press
+        // (`CSI 57441;2u` -> Modifier(LeftShift) + SHIFT), and other held
+        // modifiers may be present too. None of it leaks into the name or text.
+        let cases = [
+            (Mk::LeftShift, KeyModifiers::SHIFT, "left_shift"),
+            (Mk::RightShift, KeyModifiers::SHIFT, "right_shift"),
+            (Mk::LeftControl, KeyModifiers::CONTROL, "left_control"),
+            (
+                Mk::RightAlt,
+                KeyModifiers::ALT | KeyModifiers::CONTROL,
+                "right_alt",
+            ),
+            (Mk::LeftSuper, KeyModifiers::SUPER, "left_super"),
+            (Mk::IsoLevel3Shift, KeyModifiers::NONE, "iso_level3_shift"),
+        ];
+        for (modifier, mods, expected) in cases {
+            for state in [KeyEventState::NONE, KeyEventState::CAPS_LOCK] {
+                let key = kitty(KeyCode::Modifier(modifier), mods, state);
+                assert_eq!(key.key, expected);
+                assert_eq!(key.character, None);
+                assert!(!key.is_printable);
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_alternate_key_ctrl_shift_letter_keeps_shift() {
+        // `CSI 97:65;6u` (ctrl+shift+a with alternate keys): crossterm reports
+        // Char('A') + CTRL and drops SHIFT. Same identity as the
+        // disambiguate-mode `CSI 97;6u` (Char('a') + CTRL + SHIFT).
+        let alt_keys = kitty_key(KeyCode::Char('A'), KeyModifiers::CONTROL);
+        let plain = kitty_key(
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(alt_keys.key, "ctrl+shift+a");
+        assert_eq!(plain.key, "ctrl+shift+a");
+        assert_eq!(alt_keys.character, None);
     }
 }

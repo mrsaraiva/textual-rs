@@ -5,6 +5,7 @@
 
 use std::io;
 
+mod kitty;
 mod platform;
 
 pub use platform::CapabilityProfile;
@@ -32,12 +33,24 @@ impl PointerShape {
 ///
 /// Controls whether the terminal reports enhanced key events that disambiguate
 /// keys like Tab vs Ctrl+I, Enter vs Ctrl+M, etc.
+///
+/// Environment overrides:
+/// - `TEXTUAL_DISABLE_KITTY_KEY=1` turns kitty key support off regardless of
+///   this setting (same switch as Python Textual).
+/// - `TEXTUAL_KEYBOARD_PROTOCOL=off|on|all` overrides [`KeyboardProtocol::Auto`].
+///   `all` additionally requests "report all keys as escape codes" (with
+///   alternate keys), which reports modifier-only key presses such as
+///   `left_shift`. It is opt-in because crossterm cannot parse the kitty
+///   "associated text" field, so AltGr, dead-key and compose text is not
+///   recoverable in that mode. With [`KeyboardProtocol::On`], `all` also
+///   selects that level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyboardProtocol {
     /// Do not enable keyboard enhancement (legacy mode).
     #[default]
     Off,
-    /// Auto-detect: enable on terminals known to support Kitty protocol.
+    /// Auto-detect: query the terminal (`CSI ? u`) and enable the protocol only
+    /// when it answers.
     Auto,
     /// Force enable keyboard enhancement.
     On,

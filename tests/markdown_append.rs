@@ -13,15 +13,6 @@ use textual::handle::Handle;
 use textual::prelude::*;
 use textual::runtime::{App, Pilot};
 
-/// The `call_from_thread` bridge is process-global: a worker-running app
-/// registers its thread as THE UI thread, which would misroute a concurrently
-/// running test's writes. Serialize the tests in this binary.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 const WIDTH: u16 = 60;
 const HEIGHT: u16 = 30;
 
@@ -165,7 +156,6 @@ fn whole_document_frame(text: &'static str) -> String {
 /// as the whole document.
 #[test]
 fn appended_pieces_render_like_whole_document() {
-    let _serial = serial();
     let expected = whole_document_frame(
         "# Title\n\n1. List item 1\n2. List item 2\n\n> There can be only one\n",
     );
@@ -189,7 +179,6 @@ fn appended_pieces_render_like_whole_document() {
 /// "Hello" paragraph on the last line instead of starting a new block.
 #[test]
 fn append_to_initial_document_joins_last_paragraph() {
-    let _serial = serial();
     let expected = whole_document_frame("### Header\n**Hello** *World*");
     textual::run_test_sized(
         StreamApp::new("### Header\n**Hello**"),
@@ -213,7 +202,6 @@ fn append_to_initial_document_joins_last_paragraph() {
 /// node, the grown paragraph is replaced, and new blocks are mounted after it.
 #[test]
 fn append_keeps_prefix_block_nodes() {
-    let _serial = serial();
     textual::run_test_sized(StreamApp::new("# Title\n\nFirst"), WIDTH, HEIGHT, |pilot| {
         pilot.pause()?;
         let before = block_nodes(pilot);
@@ -248,7 +236,6 @@ fn append_keeps_prefix_block_nodes() {
 /// issue #6518) and every other block arrive intact, in order.
 #[test]
 fn worker_stream_delivers_whole_document() {
-    let _serial = serial();
     let expected = whole_document_frame(PY_STREAM);
     let app = StreamApp::streaming(Producer::Worker, PY_STREAM);
     let stream = Arc::clone(&app.stream);
@@ -274,7 +261,6 @@ fn worker_stream_delivers_whole_document() {
 /// single append (Python batches everything pending into one `append`).
 #[test]
 fn ui_thread_writes_are_batched_into_one_append() {
-    let _serial = serial();
     let expected = whole_document_frame(PY_STREAM);
     let app = StreamApp::streaming(Producer::UiThread, PY_STREAM);
     let stream = Arc::clone(&app.stream);
@@ -291,7 +277,6 @@ fn ui_thread_writes_are_batched_into_one_append() {
 
 #[test]
 fn write_after_stop_is_rejected() {
-    let _serial = serial();
     let app = StreamApp::new("");
     let slot = Arc::clone(&app.stream);
     textual::run_test_sized(app, WIDTH, HEIGHT, |pilot| {
@@ -345,7 +330,6 @@ impl TextualApp for NestedApp {
 /// following Collapsible sits below them.
 #[test]
 fn markdown_in_auto_height_container_has_content_height_on_first_frame() {
-    let _serial = serial();
     textual::run_test_sized(NestedApp, 80, 24, |pilot| {
         pilot.pause()?;
         let frame = pilot.app().frame_plain_text();

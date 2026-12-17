@@ -3,15 +3,15 @@ use crate::message::{
     MessageEvent,
 };
 use crate::node_id::NodeId;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::thread::ThreadId;
 
 #[derive(Debug)]
@@ -86,7 +86,9 @@ impl AsyncTaskRuntime {
         );
 
         let tx = self.completion_tx.clone();
+        let bridge = UiBridgeHandle::capture();
         std::thread::spawn(move || {
+            bridge.install();
             if cancel_flag.load(Ordering::Relaxed) {
                 return;
             }
@@ -174,17 +176,29 @@ impl AsyncTaskRuntime {
 // ── call_from_thread: synchronous UI-thread dispatch ─────────────────────
 //
 // Mirrors Python Textual `App.call_from_thread`. A worker thread posts a
-// callable onto a global queue; the UI thread (event loop) drains the queue
+// callable onto its app's queue; the UI thread (event loop) drains the queue
 // once per tick, runs each callable with `&mut App`, and signals completion.
 // The worker blocks until its callable has run and its return value is
 // available.
 //
-// Why a global queue (not the `AsyncTaskRuntime`/`WorkerRegistry` mpsc
+// Why a dedicated queue (not the `AsyncTaskRuntime`/`WorkerRegistry` mpsc
 // channels): those channels ferry *data* (results) back to the UI thread to
-// be applied later. `call_from_thread` instead ferries *behavior* — an
+// be applied later. `call_from_thread` instead ferries *behavior*: an
 // arbitrary closure that must execute *in the app context* (`&mut App`) and
-// return a value synchronously to the caller. Worker jobs run on detached
-// `std::thread` threads, so this queue must be process-global and `Send`.
+// return a value synchronously to the caller.
+//
+// Scoping: each running app owns one `CallFromThreadBridge`. The UI thread
+// that registers it holds it in a thread-local, and every worker thread the
+// runtime spawns (`WorkerRegistry::spawn`, `AsyncTaskRuntime::spawn`)
+// inherits it through `UiBridgeHandle`. So several apps (or several
+// `run_test`s on parallel test threads) in one process never see each
+// other's queue or UI thread. Python gets the same scoping for free because
+// `call_from_thread` is an instance method.
+//
+// Threads the runtime did not spawn (for example a `std::thread` an app
+// starts by hand) have no inherited bridge; they fall back to the bridge of
+// the live terminal event loop, of which a real process has one. Headless
+// `run_test` apps never register as that fallback.
 
 /// A type-erased unit of UI-thread work posted by a worker thread.
 ///
@@ -193,88 +207,185 @@ impl AsyncTaskRuntime {
 /// the worker over a oneshot channel before the closure returns.
 type CallFromThreadJob = Box<dyn FnOnce(&mut crate::runtime::App) + Send + 'static>;
 
-/// Process-global bridge for `App::call_from_thread`.
+/// Per-app bridge for `App::call_from_thread`.
 ///
-/// Holds the pending UI-thread jobs and the id of the thread currently running
-/// the event loop (used to reject same-thread calls, matching Python's
+/// Holds the pending UI-thread jobs and the id of the thread running the
+/// app's event loop (used to reject same-thread calls, matching Python's
 /// `RuntimeError` when `call_from_thread` is invoked on the app thread).
-struct CallFromThreadBridge {
+pub(crate) struct CallFromThreadBridge {
     queue: Mutex<VecDeque<CallFromThreadJob>>,
-    /// Thread id of the active event loop, or `0` when no app is running.
-    ///
-    /// Stored as the raw `ThreadId` hash so it can live in an atomic; we keep
-    /// the real `ThreadId` alongside in the mutex for exact comparison.
-    ui_thread: Mutex<Option<ThreadId>>,
-    /// `true` while an event loop is running and able to drain the queue.
+    /// Thread id of the app's event loop.
+    ui_thread: ThreadId,
+    /// `true` while the event loop is running and able to drain the queue.
     running: AtomicBool,
-    /// Generation counter bumped each time the UI thread (re)registers, so a
-    /// blocked worker can detect app shutdown if needed.
-    generation: AtomicU64,
 }
 
 impl CallFromThreadBridge {
-    fn new() -> Self {
+    fn new(ui_thread: ThreadId) -> Self {
         Self {
             queue: Mutex::new(VecDeque::new()),
-            ui_thread: Mutex::new(None),
-            running: AtomicBool::new(false),
-            generation: AtomicU64::new(0),
+            ui_thread,
+            running: AtomicBool::new(true),
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Queue `job` unless the app has stopped. The running check happens under
+    /// the queue lock, which shutdown also holds while it flips `running` and
+    /// clears the queue, so a job is either dropped by shutdown or refused here,
+    /// never stranded.
+    fn push(&self, job: CallFromThreadJob) -> bool {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_running() {
+            return false;
+        }
+        queue.push_back(job);
+        true
+    }
+
+    /// Stop accepting jobs and drop the pending ones, so workers blocked on
+    /// their result channels unblock with `Disconnected`.
+    fn shut_down(&self) {
+        let pending: Vec<CallFromThreadJob> = {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            self.running.store(false, Ordering::SeqCst);
+            queue.drain(..).collect()
+        };
+        drop(pending);
+    }
+}
+
+/// How the current thread relates to an app's bridge.
+enum ThreadBridge {
+    /// This thread runs the app's event loop (registered the bridge).
+    Ui(Arc<CallFromThreadBridge>),
+    /// This thread was spawned by the runtime on behalf of the app.
+    Worker(Arc<CallFromThreadBridge>),
+}
+
+thread_local! {
+    static THREAD_BRIDGE: RefCell<Option<ThreadBridge>> = const { RefCell::new(None) };
+}
+
+/// Bridge of the live terminal event loop, for threads the runtime did not
+/// spawn. Weak so a finished app is never kept alive by it.
+static FALLBACK_BRIDGE: Mutex<Option<Weak<CallFromThreadBridge>>> = Mutex::new(None);
+
+fn thread_bridge() -> Option<Arc<CallFromThreadBridge>> {
+    THREAD_BRIDGE.with(|cell| {
+        cell.borrow().as_ref().map(|role| match role {
+            ThreadBridge::Ui(bridge) | ThreadBridge::Worker(bridge) => Arc::clone(bridge),
+        })
+    })
+}
+
+fn fallback_bridge() -> Option<Arc<CallFromThreadBridge>> {
+    FALLBACK_BRIDGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(Weak::upgrade)
+}
+
+/// The bridge `call_from_thread` on this thread posts to: the inherited one,
+/// else the live event loop's.
+fn current_bridge() -> Option<Arc<CallFromThreadBridge>> {
+    thread_bridge().or_else(fallback_bridge)
+}
+
+/// The calling thread's app bridge, captured when the runtime spawns a worker
+/// thread and installed in that thread so its `call_from_thread` posts reach
+/// the app that spawned it.
+pub(crate) struct UiBridgeHandle(Option<Arc<CallFromThreadBridge>>);
+
+impl UiBridgeHandle {
+    /// Capture the bridge of the calling (UI or worker) thread, if any.
+    pub(crate) fn capture() -> Self {
+        Self(thread_bridge())
+    }
+
+    /// Install the captured bridge as this (newly spawned) thread's worker
+    /// bridge. No-op when nothing was captured.
+    pub(crate) fn install(self) {
+        if let Some(bridge) = self.0 {
+            THREAD_BRIDGE.with(|cell| *cell.borrow_mut() = Some(ThreadBridge::Worker(bridge)));
         }
     }
 }
 
-fn call_from_thread_bridge() -> &'static CallFromThreadBridge {
-    static BRIDGE: OnceLock<CallFromThreadBridge> = OnceLock::new();
-    BRIDGE.get_or_init(CallFromThreadBridge::new)
-}
-
-/// Register the calling thread as the UI/event-loop thread.
+/// Register the calling thread as an app's UI/event-loop thread.
 ///
-/// Called by the event loop at startup. Enables `call_from_thread` and lets it
-/// detect (and reject) calls made from the UI thread itself.
-pub(crate) fn register_ui_thread() {
-    let bridge = call_from_thread_bridge();
-    *bridge
-        .ui_thread
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
-    bridge.generation.fetch_add(1, Ordering::SeqCst);
-    bridge.running.store(true, Ordering::SeqCst);
+/// Called by the event loop at startup (and by headless `run_test` when it
+/// first spawns a worker). Enables `call_from_thread` for threads spawned from
+/// here on and lets it detect (and reject) calls made from the UI thread
+/// itself. `live` marks the terminal event loop, which also serves threads
+/// the runtime did not spawn.
+pub(crate) fn register_ui_thread(live: bool) {
+    let bridge = Arc::new(CallFromThreadBridge::new(std::thread::current().id()));
+    if live {
+        *FALLBACK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&bridge));
+    }
+    THREAD_BRIDGE.with(|cell| *cell.borrow_mut() = Some(ThreadBridge::Ui(bridge)));
 }
 
-/// Unregister the UI thread when the event loop exits.
+/// Unregister the calling UI thread when its event loop exits.
 ///
 /// Pending jobs are drained-and-dropped here; the corresponding workers'
 /// oneshot receivers see a disconnected channel and their `call_from_thread`
-/// calls return the configured shutdown result.
+/// calls return the configured shutdown result. A no-op on threads that are
+/// not a registered UI thread.
 pub(crate) fn unregister_ui_thread() {
-    let bridge = call_from_thread_bridge();
-    bridge.running.store(false, Ordering::SeqCst);
-    *bridge
-        .ui_thread
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
-    // Drop any pending jobs so blocked workers unblock (their result senders
-    // are dropped inside the job closures we discard here).
-    bridge
-        .queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+    let Some(bridge) = THREAD_BRIDGE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        match slot.take() {
+            Some(ThreadBridge::Ui(bridge)) => Some(bridge),
+            other => {
+                *slot = other;
+                None
+            }
+        }
+    }) else {
+        return;
+    };
+    bridge.shut_down();
+    {
+        let mut fallback = FALLBACK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        if fallback
+            .as_ref()
+            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(&bridge)))
+        {
+            *fallback = None;
+        }
+    }
 }
 
-/// `true` when the calling thread is the active UI/event-loop thread.
+/// `true` when the calling thread is a running app's UI/event-loop thread.
 pub(crate) fn is_ui_thread() -> bool {
-    let bridge = call_from_thread_bridge();
-    matches!(
-        *bridge.ui_thread.lock().unwrap_or_else(|e| e.into_inner()),
-        Some(id) if id == std::thread::current().id()
-    )
+    current_bridge().is_some_and(|bridge| {
+        bridge.is_running() && bridge.ui_thread == std::thread::current().id()
+    })
 }
 
-/// Whether an event loop is currently registered to drain the queue.
+/// Whether the app this thread belongs to has a running event loop that
+/// drains the queue.
 pub(crate) fn ui_thread_running() -> bool {
-    call_from_thread_bridge().running.load(Ordering::SeqCst)
+    current_bridge().is_some_and(|bridge| bridge.is_running())
+}
+
+/// `true` on a runtime-spawned worker thread whose app is still running.
+///
+/// Such a thread must route UI side effects through the worker channel or
+/// `call_from_thread`, never the UI thread's thread-local command queue.
+pub(crate) fn is_running_worker_thread() -> bool {
+    THREAD_BRIDGE.with(|cell| {
+        matches!(
+            cell.borrow().as_ref(),
+            Some(ThreadBridge::Worker(bridge)) if bridge.is_running()
+        )
+    })
 }
 
 /// Errors that prevent a [`crate::runtime::App::call_from_thread`] from being
@@ -319,30 +430,29 @@ where
     F: FnOnce(&mut crate::runtime::App) -> R + Send + 'static,
     R: Send + 'static,
 {
-    let bridge = call_from_thread_bridge();
-    if !ui_thread_running() {
+    let Some(bridge) = current_bridge().filter(|bridge| bridge.is_running()) else {
         return Err(CallFromThreadError::NotRunning);
-    }
-    if is_ui_thread() {
+    };
+    if bridge.ui_thread == std::thread::current().id() {
         return Err(CallFromThreadError::SameThread);
     }
 
     let (result_tx, result_rx) = mpsc::channel::<R>();
-    let boxed: CallFromThreadJob = Box::new(move |app: &mut crate::runtime::App| {
+    let queued = bridge.push(Box::new(move |app: &mut crate::runtime::App| {
         let value = job(app);
         // Worker may already be gone (timed out / detached); ignore send error.
         let _ = result_tx.send(value);
-    });
-
-    bridge
-        .queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(boxed);
+    }));
+    if !queued {
+        return Err(CallFromThreadError::NotRunning);
+    }
+    drop(bridge);
 
     // Block until the UI thread runs the job and sends the result, or until the
     // app shuts down and drops the job (closing the channel).
-    result_rx.recv().map_err(|_| CallFromThreadError::Disconnected)
+    result_rx
+        .recv()
+        .map_err(|_| CallFromThreadError::Disconnected)
 }
 
 /// Post `job` to the UI thread without waiting for it to run (the
@@ -357,24 +467,29 @@ pub(crate) fn post_from_thread<F>(job: F) -> Result<(), CallFromThreadError>
 where
     F: FnOnce(&mut crate::runtime::App) + Send + 'static,
 {
-    let bridge = call_from_thread_bridge();
-    if !ui_thread_running() {
+    let Some(bridge) = current_bridge().filter(|bridge| bridge.is_running()) else {
         return Err(CallFromThreadError::NotRunning);
+    };
+    if bridge.push(Box::new(job)) {
+        Ok(())
+    } else {
+        Err(CallFromThreadError::NotRunning)
     }
-    bridge
-        .queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Box::new(job));
-    Ok(())
 }
 
-/// Drain and return all pending `call_from_thread` jobs.
+/// Drain and return all pending `call_from_thread` jobs of the app whose UI
+/// thread is calling.
 ///
 /// Invoked by the event loop once per tick. Each returned job must be run with
 /// `&mut App` to unblock its worker.
 pub(crate) fn drain_call_from_thread_jobs() -> Vec<CallFromThreadJob> {
-    let bridge = call_from_thread_bridge();
+    let bridge = THREAD_BRIDGE.with(|cell| match cell.borrow().as_ref() {
+        Some(ThreadBridge::Ui(bridge)) => Some(Arc::clone(bridge)),
+        _ => None,
+    });
+    let Some(bridge) = bridge else {
+        return Vec::new();
+    };
     let mut queue = bridge.queue.lock().unwrap_or_else(|e| e.into_inner());
     queue.drain(..).collect()
 }
@@ -639,19 +754,34 @@ mod tests {
     // ── call_from_thread bridge ───────────────────────────────────────
 
     use super::{
-        CallFromThreadError, call_from_thread, drain_call_from_thread_jobs, is_ui_thread,
-        register_ui_thread, ui_thread_running, unregister_ui_thread,
+        CallFromThreadError, UiBridgeHandle, call_from_thread, drain_call_from_thread_jobs,
+        is_running_worker_thread, is_ui_thread, post_from_thread, register_ui_thread,
+        ui_thread_running, unregister_ui_thread,
     };
+    use std::sync::Arc;
     use std::sync::Mutex as StdMutex;
     use std::sync::mpsc;
 
-    /// Serialize bridge tests: the bridge is process-global, so concurrent
-    /// register/unregister from parallel tests would interfere.
-    static BRIDGE_TEST_LOCK: StdMutex<()> = StdMutex::new(());
+    /// Serialize only the tests that observe the process-wide fallback bridge
+    /// (the live event loop's, used by threads the runtime did not spawn).
+    /// Per-app bridges need no lock: they are thread-scoped.
+    static FALLBACK_TEST_LOCK: StdMutex<()> = StdMutex::new(());
+
+    /// Spawn a thread the way the runtime spawns workers: it inherits the
+    /// calling thread's app bridge.
+    fn spawn_worker<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        let bridge = UiBridgeHandle::capture();
+        std::thread::spawn(move || {
+            bridge.install();
+            f()
+        })
+    }
 
     #[test]
     fn call_from_thread_not_running_returns_error_without_blocking() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Ensure no app registered.
         unregister_ui_thread();
         assert!(!ui_thread_running());
@@ -661,8 +791,7 @@ mod tests {
 
     #[test]
     fn call_from_thread_same_thread_is_rejected() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        register_ui_thread();
+        register_ui_thread(false);
         assert!(is_ui_thread());
         // Calling on the UI thread itself must not deadlock; it errors instead.
         let result = call_from_thread(|_app| 1_u32);
@@ -672,18 +801,16 @@ mod tests {
 
     #[test]
     fn call_from_thread_round_trips_value_and_runs_with_app() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         // This thread plays the role of the UI/event-loop thread, holding the
         // single `&mut App`.
         let mut app = crate::runtime::App::new().expect("app should initialize");
-        register_ui_thread();
+        register_ui_thread(false);
         assert!(ui_thread_running());
 
         // A worker thread posts a callable via `call_from_thread` and blocks for
         // its result. The callable receives `&mut App` and returns a value.
         let (enqueued_tx, enqueued_rx) = mpsc::channel::<()>();
-        let worker = std::thread::spawn(move || {
+        let worker = spawn_worker(move || {
             // Signal that we're about to enqueue, then make the blocking call.
             // (The signal is best-effort; the real synchronization is the
             // blocking `recv` inside `call_from_thread`.)
@@ -725,12 +852,11 @@ mod tests {
 
     #[test]
     fn unregister_drops_pending_jobs_and_unblocks_worker() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        register_ui_thread();
+        register_ui_thread(false);
 
         // Worker posts a job but the UI thread never drains it — instead the app
         // "shuts down" (unregister). The worker must unblock with Disconnected.
-        let worker = std::thread::spawn(move || call_from_thread(|_app| 99_u8));
+        let worker = spawn_worker(move || call_from_thread(|_app| 99_u8));
 
         // Give the worker a moment to enqueue, then shut down without draining.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -824,7 +950,7 @@ mod tests {
     /// `push_screen_wait` outside a running app errors without blocking.
     #[test]
     fn push_screen_wait_not_running_errors() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unregister_ui_thread();
         assert!(!ui_thread_running());
         let result = push_screen_wait(Box::new(AnswerScreen));
@@ -835,8 +961,7 @@ mod tests {
     /// `NoActiveWorker` (Python parity) rather than deadlocking.
     #[test]
     fn push_screen_wait_on_ui_thread_is_rejected() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        register_ui_thread();
+        register_ui_thread(false);
         assert!(is_ui_thread());
         let result = push_screen_wait(Box::new(AnswerScreen));
         assert!(matches!(result, Err(PushScreenWaitError::NoActiveWorker)));
@@ -881,16 +1006,14 @@ mod tests {
     /// resumes the worker.
     #[test]
     fn push_screen_wait_resumes_worker_with_dismiss_value() {
-        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         let mut app = crate::runtime::App::new().expect("app should initialize");
-        register_ui_thread();
+        register_ui_thread(false);
         assert!(ui_thread_running());
 
         // Worker thread: push the screen and suspend on its dismissal. The
         // returned ScreenResult is mapped to the bool the test asserts on.
         let (started_tx, started_rx) = mpsc::channel::<()>();
-        let worker = std::thread::spawn(move || {
+        let worker = spawn_worker(move || {
             let _ = started_tx.send(());
             let result = push_screen_wait(Box::new(AnswerScreen))?;
             Ok::<bool, PushScreenWaitError>(match result {
@@ -957,6 +1080,156 @@ mod tests {
         };
         assert_eq!(value, Ok(true), "worker resumes with the dismiss value");
 
+        unregister_ui_thread();
+    }
+
+    // ── per-app bridge scoping ────────────────────────────────────────
+
+    /// Drain-and-run this UI thread's jobs until `worker` finishes.
+    fn serve_until_done<T>(app: &mut crate::runtime::App, worker: std::thread::JoinHandle<T>) -> T {
+        for _ in 0..5000 {
+            for job in drain_call_from_thread_jobs() {
+                job(app);
+            }
+            if worker.is_finished() {
+                return worker.join().expect("worker joined");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("worker did not finish");
+    }
+
+    /// Two apps on two UI threads (as parallel `run_test`s are) each get their
+    /// own bridge: a worker's `call_from_thread` runs on the UI thread that
+    /// spawned it, and neither app sees the other's UI thread or jobs.
+    #[test]
+    fn bridges_are_scoped_per_app() {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let run_app = |label: &'static str, barrier: Arc<std::sync::Barrier>| {
+            std::thread::spawn(move || {
+                let mut app = crate::runtime::App::new().expect("app should initialize");
+                register_ui_thread(false);
+                // Both apps are registered at the same time from here on.
+                barrier.wait();
+                let ui_id = std::thread::current().id();
+                let worker = spawn_worker(move || {
+                    assert!(is_running_worker_thread());
+                    assert!(!is_ui_thread());
+                    call_from_thread(move |_app| {
+                        assert!(is_ui_thread());
+                        (label, std::thread::current().id() == ui_id)
+                    })
+                });
+                let got = serve_until_done(&mut app, worker);
+                barrier.wait();
+                unregister_ui_thread();
+                got
+            })
+        };
+        let a = run_app("a", Arc::clone(&barrier));
+        let b = run_app("b", Arc::clone(&barrier));
+        assert_eq!(a.join().expect("app a"), Ok(("a", true)));
+        assert_eq!(b.join().expect("app b"), Ok(("b", true)));
+    }
+
+    /// While another thread's app is running, an unrelated thread is neither a
+    /// UI thread nor a worker, so it may enqueue widget commands (the
+    /// `enqueue_widget_command` debug assert used to fire here) and its
+    /// `call_from_thread` does not reach that app.
+    #[test]
+    fn unrelated_thread_is_not_part_of_another_apps_bridge() {
+        let _guard = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (registered_tx, registered_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let ui = std::thread::spawn(move || {
+            register_ui_thread(false);
+            registered_tx.send(()).expect("signal");
+            done_rx.recv().expect("wait");
+            let leaked = drain_call_from_thread_jobs().len();
+            unregister_ui_thread();
+            leaked
+        });
+        registered_rx.recv().expect("registered");
+
+        assert!(!is_ui_thread());
+        assert!(!ui_thread_running());
+        assert!(!is_running_worker_thread());
+        crate::runtime::commands::enqueue_widget_command(
+            crate::runtime::commands::WidgetCommand::AddClass {
+                target: crate::runtime::commands::CommandTarget::Node {
+                    node: crate::node_id::node_id_from_ffi(3),
+                    tree: None,
+                },
+                class: "x".into(),
+            },
+        );
+        assert_eq!(crate::runtime::commands::take_widget_commands().len(), 1);
+        assert_eq!(
+            call_from_thread(|_app| 1_u8),
+            Err(CallFromThreadError::NotRunning)
+        );
+        assert_eq!(
+            post_from_thread(|_app| {}),
+            Err(CallFromThreadError::NotRunning)
+        );
+
+        done_tx.send(()).expect("release");
+        assert_eq!(
+            ui.join().expect("ui thread"),
+            0,
+            "no job leaked across apps"
+        );
+    }
+
+    /// A thread the runtime did not spawn (no inherited bridge) reaches the
+    /// live event loop's bridge, keeping `App::call_from_thread` usable from
+    /// hand-spawned threads in a real app.
+    #[test]
+    fn unaffiliated_thread_falls_back_to_live_event_loop() {
+        let _guard = FALLBACK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = crate::runtime::App::new().expect("app should initialize");
+        register_ui_thread(true);
+        let worker = std::thread::spawn(|| {
+            assert!(ui_thread_running());
+            assert!(!is_running_worker_thread());
+            call_from_thread(|_app| 7_u16)
+        });
+        assert_eq!(serve_until_done(&mut app, worker), Ok(7));
+        unregister_ui_thread();
+        let after = std::thread::spawn(|| call_from_thread(|_app| 0_u8))
+            .join()
+            .expect("joined");
+        assert_eq!(after, Err(CallFromThreadError::NotRunning));
+    }
+
+    /// Workers spawned by `WorkerRegistry` inherit the spawning app's bridge.
+    #[test]
+    fn worker_registry_jobs_inherit_the_bridge() {
+        let mut app = crate::runtime::App::new().expect("app should initialize");
+        register_ui_thread(false);
+        let mut registry = crate::worker::WorkerRegistry::new();
+        let (tx, rx) = mpsc::channel();
+        registry.spawn(
+            crate::node_id::node_id_from_ffi(1),
+            None,
+            None,
+            Box::new(move |_token| {
+                let _ = tx.send(call_from_thread(|_app| 5_i32));
+                Ok(())
+            }),
+        );
+        let mut got = None;
+        for _ in 0..5000 {
+            for job in drain_call_from_thread_jobs() {
+                job(&mut app);
+            }
+            if let Ok(value) = rx.try_recv() {
+                got = Some(value);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(got, Some(Ok(5)));
         unregister_ui_thread();
     }
 }

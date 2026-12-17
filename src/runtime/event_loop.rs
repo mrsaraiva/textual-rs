@@ -64,7 +64,7 @@ struct CallFromThreadGuard;
 
 impl CallFromThreadGuard {
     fn register() -> Self {
-        crate::runtime::tasks::register_ui_thread();
+        crate::runtime::tasks::register_ui_thread(true);
         Self
     }
 }
@@ -4828,14 +4828,13 @@ impl App {
 
         // Lazily create the registry the first time a worker is requested, and
         // register this (the test) thread as the UI thread so the spawned
-        // worker's `App::call_from_thread` posts are serviced. Done here (not at
-        // startup) so worker-free `run_test` runs never touch the process-global
-        // `call_from_thread` bridge — avoiding contention with other tests that
-        // share the singleton.
+        // worker's `App::call_from_thread` posts are serviced. The bridge is
+        // per app: workers spawned below inherit it, and it is not the
+        // process fallback, so parallel `run_test`s never share a queue.
         if has_new && self.headless_worker_registry.is_none() {
             self.headless_worker_registry = Some(WorkerRegistry::new());
             if !self.headless_ui_thread_registered {
-                crate::runtime::tasks::register_ui_thread();
+                crate::runtime::tasks::register_ui_thread(false);
                 self.headless_ui_thread_registered = true;
             }
         }

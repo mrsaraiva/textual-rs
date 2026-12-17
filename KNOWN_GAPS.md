@@ -130,14 +130,19 @@ Added during the 1.2 upstream sync (2026-12-16):
 - **ANSI theme text-style variables:** `generate_ansi_tokens` ports the color half of Python's
   `_generate_ansi`; its text-style entries (`button-focus-text-style: b reverse`,
   `input-cursor-text-style`, ...) are not applied yet.
-- **Parallel lib tests are flaky:** `cargo test --lib` with default threads fails 2 to 9
-  `runtime::` tests at random (shared process-wide UI-thread registration; off-UI-thread debug
-  assert in `commands.rs`). CI and the docs run `--test-threads=1`, which is clean. Folds into
-  the headless/mock driver item below.
-- **`pty_interactive` load flakiness:** the shared stable-frame wait gives up after 320 ms of
-  unchanged text, so under heavy machine load an app can be captured mid-paint (1 to 4 cases
-  per full run, all pass alone). Fix in the one shared helper (longer window or colour-aware
-  stability), not per test.
+- **Kitty "report all keys" is opt-in, not the default (crossterm limit):** Python 8.2.7 pushes
+  kitty flags 1|8|16 (disambiguate, report all keys, report associated text). crossterm 0.28 and
+  the latest 0.29 have no `REPORT_ASSOCIATED_TEXT` and their CSI-u parser drops the text field,
+  so with "report all keys" AltGr, dead-key and compose text would be lost. textual-rs therefore
+  defaults to disambiguate only and offers `TEXTUAL_KEYBOARD_PROTOCOL=all` (flags 1|4|8, with
+  alternate keys so shifted keys keep their text). The Python 8.2.8 multi-codepoint fix lives in
+  the same text field. Closing this needs our own CSI-u parsing (a raw input reader) or a
+  crossterm release that parses associated text; a crossterm bump alone does not help today.
+- **`pty_interactive` at extreme load (load average 60+):** the shared startup settle is now
+  load tolerant (1 s text window plus a colour-aware cell window). What remains is the
+  per-test fixed sleep before the final capture (`Step::Wait` plus `final_settle_ms`): at load
+  60 to 70 an app can still be mid-paint after it (seen once each for `widgets03`, `screen01`
+  and `screen02`, which pass alone). Clean at load 15 to 30.
 
 ## Interactive divergence classes (the 3 `pty_interactive` `#[ignore]`s)
 
