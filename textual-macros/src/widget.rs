@@ -483,6 +483,11 @@ fn method_table() -> Vec<MethodSpec> {
             quote! { get_selection() }
         ),
         m!(
+            "selection_ending",
+            quote! { fn selection_ending(&self) -> &'static str },
+            quote! { selection_ending() }
+        ),
+        m!(
             "selection_updated",
             quote! { fn selection_updated(&mut self, ctx: &mut textual::event::WidgetCtx) },
             quote! { selection_updated(ctx) }
@@ -639,7 +644,8 @@ fn method_group(name: &str) -> Group {
         | "action_namespace" | "action_registry" | "execute_action" | "check_action"
         | "help_markup" => Group::Focus,
         "allow_select" | "selection_at" | "selection_word_range_at" | "selection_all_range"
-        | "update_selection" | "clear_selection" | "get_selection" | "selection_updated" => {
+        | "update_selection" | "clear_selection" | "get_selection" | "selection_ending"
+        | "selection_updated" => {
             Group::Selectable
         }
         "tooltip" | "tooltip_anchor" => Group::HasTooltip,

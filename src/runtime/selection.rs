@@ -947,7 +947,8 @@ impl App {
 
     /// The text currently selected on the active screen (Python
     /// `Screen.get_selected_text`): each selected widget's text in selection
-    /// order, each followed by a newline, with trailing newlines removed.
+    /// order, each followed by its `selection_ending` (a newline by default),
+    /// with trailing newlines removed.
     /// `None` when nothing is selected.
     pub fn get_selected_text(&self) -> Option<String> {
         let tree = self.active_widget_tree()?;
@@ -958,9 +959,12 @@ impl App {
         }
         let mut text = String::new();
         for (node, _) in &self.screen_selection.selections {
-            if let Some(selected) = tree.get(*node).and_then(|n| n.widget.get_selection()) {
+            let Some(widget) = tree.get(*node).map(|n| &n.widget) else {
+                continue;
+            };
+            if let Some(selected) = widget.get_selection() {
                 text.push_str(&selected);
-                text.push('\n');
+                text.push_str(widget.selection_ending());
             }
         }
         Some(text.trim_end_matches('\n').to_string())

@@ -347,6 +347,12 @@ pub trait Selectable {
     fn get_selection(&self) -> Option<String> {
         None
     }
+    /// Text that follows this widget's selection in `App::get_selected_text`
+    /// (the `ending` of Python's `get_selection() -> (text, ending)`),
+    /// `"\n"` by default. A Markdown bullet, for example, ends with `" "`.
+    fn selection_ending(&self) -> &'static str {
+        "\n"
+    }
     fn selection_updated(&mut self, _ctx: &mut WidgetCtx) {}
 }
 

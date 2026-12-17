@@ -82,10 +82,38 @@ impl ContentSelection {
             align: TextAlign::Left,
         });
         let sources = content.wrapped_line_sources(width, "fold", false, 0);
-        let source = sources.get(usize::from(y))?;
-        let line = content.plain().split('\n').nth(source.row)?;
-        let byte = source.byte_at(line, usize::from(x), width, align);
-        Some(anchor(line[..byte].graphemes(true).count(), source.row))
+        source_offset(content.plain(), &sources, width, align, x, y)
+    }
+
+    /// [`offset_at`](Self::offset_at) for text rendered through
+    /// `rich_rs::Text` (left aligned), using the rich wrap
+    /// ([`crate::content::rich_text_line_sources`]).
+    pub(crate) fn offset_at_rich(
+        &self,
+        plain: &str,
+        fallback_width: usize,
+        x: u16,
+        y: u16,
+    ) -> Option<WidgetSelectionAnchor> {
+        let width = self
+            .geometry()
+            .map_or(fallback_width.max(1), |geometry| geometry.width);
+        let sources = crate::content::rich_text_line_sources(plain, width);
+        source_offset(plain, &sources, width, TextAlign::Left, x, y)
+    }
+
+    /// The selected byte range of logical line `row` (whose text is `line`),
+    /// if any of it is selected.
+    pub(crate) fn line_span(&self, row: usize, line: &str) -> Option<(usize, usize)> {
+        let (start, end) = self.selection?.get_span(row)?;
+        let start = grapheme_byte(line, start);
+        let end = end.map_or(line.len(), |end| grapheme_byte(line, end));
+        (end > start).then_some((start, end))
+    }
+
+    /// Whether there is a selection.
+    pub(crate) fn is_active(&self) -> bool {
+        self.selection.is_some()
     }
 
     /// Selection covering all of `plain`.
@@ -172,6 +200,22 @@ pub(crate) fn current_surface() -> Color {
         .map_or(parent, |bg| bg.flatten_over(parent))
 }
 
+/// The text position under cell `(x, y)` given the wrapped output lines of
+/// `plain`.
+fn source_offset(
+    plain: &str,
+    sources: &[crate::content::WrappedLineSource],
+    width: usize,
+    align: TextAlign,
+    x: u16,
+    y: u16,
+) -> Option<WidgetSelectionAnchor> {
+    let source = sources.get(usize::from(y))?;
+    let line = plain.split('\n').nth(source.row)?;
+    let byte = source.byte_at(line, usize::from(x), width, align);
+    Some(anchor(line[..byte].graphemes(true).count(), source.row))
+}
+
 /// The `screen--selection` component style (only the properties the sheet
 /// sets, as Python's `Style.from_styles` of the component's styles), with
 /// its background composited over `surface`.
@@ -179,6 +223,46 @@ fn selection_style<W: Widget + ?Sized>(widget: &W, surface: Color) -> crate::sty
     let mut style = crate::css::resolve_component_style_partial(widget, &["screen--selection"]);
     style.bg = style.bg.map(|bg| bg.flatten_over(surface));
     style
+}
+
+/// [`selection_style`] as a rich style, for widgets that paint segments
+/// directly.
+pub(crate) fn selection_rich_style<W: Widget + ?Sized>(
+    widget: &W,
+    surface: Color,
+) -> Option<rich_rs::Style> {
+    selection_style(widget, surface).to_rich()
+}
+
+/// Split `text` (which starts at byte `offset` of its logical line) around
+/// the selected byte range `span` of that line, styling the selected part
+/// with `selected(style)`. Returns `(text, style)` pieces in order; without
+/// an overlap the input comes back as one piece.
+pub(crate) fn split_selected<S: Clone>(
+    text: &str,
+    offset: usize,
+    span: Option<(usize, usize)>,
+    style: S,
+    selected: impl Fn(&S) -> S,
+) -> Vec<(String, S)> {
+    let Some((start, end)) = span else {
+        return vec![(text.to_string(), style)];
+    };
+    let len = text.len();
+    let lo = start.saturating_sub(offset).min(len);
+    let hi = end.saturating_sub(offset).min(len);
+    if end <= offset || lo >= hi {
+        return vec![(text.to_string(), style)];
+    }
+    let mut pieces = Vec::with_capacity(3);
+    if lo > 0 {
+        pieces.push((text[..lo].to_string(), style.clone()));
+    }
+    pieces.push((text[lo..hi].to_string(), selected(&style)));
+    if hi < len {
+        pieces.push((text[hi..].to_string(), style));
+    }
+    pieces
 }
 
 /// Byte ranges in `plain` covered by `selection`, one per logical line

@@ -639,6 +639,13 @@ pub trait Widget: Send + Sync + Any {
     fn get_selection(&self) -> Option<String> {
         None
     }
+    /// Text appended after this widget's selection when joining selected
+    /// text across widgets (the ending half of Python's
+    /// `get_selection() -> (text, ending)`). Default `"\n"`.
+    #[doc(hidden)]
+    fn selection_ending(&self) -> &'static str {
+        "\n"
+    }
     /// Optional callback invoked after runtime updates this widget's selection.
     #[doc(hidden)]
     fn selection_updated(&mut self, _ctx: &mut WidgetCtx) {}

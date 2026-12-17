@@ -2,7 +2,8 @@
 //! part in screen text selection, as in Python (`Widget.get_selection` /
 //! `selection_updated` on a `Content` visual, the `screen--selection`
 //! highlight), and the `App.ALLOW_SELECT` / `Screen.ALLOW_SELECT` switches turn
-//! selection off.
+//! selection off. Markdown blocks (each a `Static` in Python) select as in
+//! Python probes of the same documents.
 
 #![cfg(test)]
 
@@ -277,6 +278,185 @@ fn drag_over_content_aligned_static_maps_through_the_alignment() {
         pilot.mouse_down(10, 1)?;
         pilot.mouse_up(14, 1)?;
         assert_eq!(selected(pilot.app()).as_deref(), Some("ntere"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The document of the Python probe (`Markdown` in a 40x24 app).
+const MARKDOWN_DOC: &str = "# Title\n\nHello **bold** world\n\n- item one\n- item two\n\n```python\ndef foo():\n    return 1\n```\n\n> quoted text here\n";
+
+struct MarkdownSelectApp;
+
+impl TextualApp for MarkdownSelectApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new().with_child(crate::widgets::Markdown::new(MARKDOWN_DOC).with_id("md"))
+    }
+}
+
+/// The text of every frame row.
+fn frame_rows(app: &App) -> Vec<String> {
+    (0..app.frame.height)
+        .map(|y| {
+            (0..app.frame.width)
+                .map(|x| app.frame.get(x, y).text.clone())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+/// Drag from `from` to `to` and return the selected text.
+fn drag(
+    pilot: &mut crate::Pilot<'_>,
+    from: (u16, u16),
+    to: (u16, u16),
+) -> crate::Result<Option<String>> {
+    pilot.mouse_down(from.0, from.1)?;
+    pilot.mouse_up(to.0, to.1)?;
+    Ok(selected(pilot.app()))
+}
+
+/// A drag (`from`, `to`) and the text Python selects for it.
+type DragCase = ((u16, u16), (u16, u16), &'static str);
+
+/// The layout matches Python's, so the drags below use Python's coordinates.
+#[test]
+fn markdown_layout_matches_python_probe() {
+    crate::run_test_sized(MarkdownSelectApp, 40, 24, |pilot| {
+        let rows = frame_rows(pilot.app());
+        let at = |row: usize, col: usize, needle: &str| {
+            let found: String = rows[row]
+                .chars()
+                .skip(col)
+                .take(needle.chars().count())
+                .collect();
+            assert_eq!(found, needle, "row {row} col {col}: {rows:#?}");
+        };
+        at(2, 17, "Title");
+        at(4, 2, "Hello bold world");
+        at(6, 2, "• item one");
+        at(7, 2, "• item two");
+        at(10, 4, "def foo():");
+        at(11, 8, "return 1");
+        at(14, 2, "▌ quoted text here");
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Python `MarkdownBlock` is a `Static`: every block is selectable and drags
+/// return Python's text (probe of Textual 8.2 with the same document).
+#[test]
+fn markdown_drags_return_python_text() {
+    crate::run_test_sized(MarkdownSelectApp, 40, 24, |pilot| {
+        let cases: [DragCase; 6] = [
+            // Heading into the paragraph.
+            ((17, 2), (7, 4), "Title\nHello"),
+            // Past the end of the paragraph.
+            ((18, 2), (22, 4), "itle\nHello bold world"),
+            // Across list items: the bullet contributes "• " plus " ".
+            ((9, 6), (8, 7), "one\n•  item"),
+            // Inside the code fence.
+            ((8, 10), (11, 11), "foo():\n    retu"),
+            // Inside the block quote.
+            ((11, 14), (15, 14), "text "),
+            // Inside one paragraph (same widget: end inclusive).
+            ((8, 4), (11, 4), "bold"),
+        ];
+        for (from, to, expected) in cases {
+            assert_eq!(
+                drag(pilot, from, to)?.as_deref(),
+                Some(expected),
+                "drag {from:?} -> {to:?}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The highlight paints exactly the selected cells of each block, and
+/// clearing restores a byte-identical frame.
+#[test]
+fn markdown_highlight_is_confined_to_the_selection() {
+    crate::run_test_sized(MarkdownSelectApp, 40, 24, |pilot| {
+        let before = frame_snapshot(pilot.app());
+        let backgrounds: Vec<_> = (0..24).map(|y| row_backgrounds(pilot.app(), y)).collect();
+        let check = |app: &App, highlighted: &[(usize, std::ops::Range<usize>)]| {
+            for (y, row_before) in backgrounds.iter().enumerate() {
+                let now = row_backgrounds(app, y);
+                for x in 0..40 {
+                    let inside = highlighted
+                        .iter()
+                        .any(|(row, cols)| *row == y && cols.contains(&x));
+                    if inside {
+                        assert_ne!(row_before[x], now[x], "cell ({x},{y}) is highlighted");
+                    } else {
+                        assert_eq!(row_before[x], now[x], "cell ({x},{y}) is unchanged");
+                    }
+                }
+            }
+        };
+
+        // Paragraph "bold" (x 8..=11).
+        drag(pilot, (8, 4), (11, 4))?;
+        check(pilot.app(), &[(4, 8..12)]);
+        // Code fence: "foo():" then "    retu" (code starts at x=4).
+        drag(pilot, (8, 10), (11, 11))?;
+        check(pilot.app(), &[(10, 8..14), (11, 4..12)]);
+        // List items: "one", then the second bullet "• " and "item".
+        drag(pilot, (9, 6), (8, 7))?;
+        check(pilot.app(), &[(6, 9..12), (7, 2..8)]);
+        // Block quote "text " (x 11..=15).
+        drag(pilot, (11, 14), (15, 14))?;
+        check(pilot.app(), &[(14, 11..16)]);
+
+        pilot.app_mut().clear_selection();
+        pilot.pause()?;
+        assert!(
+            frame_snapshot(pilot.app()) == before,
+            "no selection renders exactly as before"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+struct MarkdownTableSelectApp;
+
+impl TextualApp for MarkdownTableSelectApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new().with_child(crate::widgets::Markdown::new(
+            "| Name | Kind |\n| ---- | ---- |\n| alpha | one |\n| beta | two |\n",
+        ))
+    }
+}
+
+/// Table cells are selectable blocks: one line per cell (Python probe, 40x12).
+#[test]
+fn markdown_table_cells_are_selectable() {
+    crate::run_test_sized(MarkdownTableSelectApp, 40, 12, |pilot| {
+        let rows = frame_rows(pilot.app());
+        assert_eq!(
+            rows[3], "  │ alpha           │ one            │  ",
+            "{rows:#?}"
+        );
+        assert_eq!(
+            rows[5], "  │ beta            │ two            │  ",
+            "{rows:#?}"
+        );
+        let cases: [DragCase; 3] = [
+            ((5, 3), (7, 3), "lph"),
+            ((6, 3), (6, 5), "pha\none\nbe"),
+            ((4, 3), (24, 3), "alpha\non"),
+        ];
+        for (from, to, expected) in cases {
+            assert_eq!(
+                drag(pilot, from, to)?.as_deref(),
+                Some(expected),
+                "drag {from:?} -> {to:?}"
+            );
+        }
         Ok(())
     })
     .unwrap();

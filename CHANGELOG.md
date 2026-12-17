@@ -7,6 +7,26 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: Markdown text selection (Python parity)
+
+In Python every Markdown block is a `Static`, so a drag over a `Markdown`
+selects its text. The Rust blocks now take part in screen text selection
+and return Python's text:
+
+- Headings, paragraphs, list item text and table cells select their plain
+  text. Positions come from the same rich word wrap the block renders with.
+- Code fences select the code, one row per line.
+- Block quotes select the quoted paragraphs, without the quote bars.
+- A bullet selects its whole symbol, followed by a space, as Python's
+  `MarkdownBullet.get_selection` returns `(symbol, " ")`. A drag across two
+  list items gives `"one\n•  item"`.
+- The selection is painted with the `screen--selection` style. Rendering
+  without a selection is unchanged.
+
+New `Selectable::selection_ending()` (default `"\n"`): the text that follows
+a widget's selection when the screen joins text across widgets (the ending
+half of Python's `get_selection() -> (text, ending)`).
+
 ### Fixed: Markdown link hit-testing over word-wrapped paragraphs
 
 Markdown paragraphs render through `rich_rs::Text`, which wraps at word
