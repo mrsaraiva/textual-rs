@@ -46,6 +46,10 @@ until the API stabilizes.
   `$text`/`$foreground` are `ansi_default`, `$surface`/`$panel` are
   transparent, shades repeat the base color) instead of the truecolor
   generator's LAB shades.
+- `ansi-dark` and `ansi-light` now carry Python's theme `variables`, which
+  were missing: block cursor, input cursor and selection, and screen
+  selection colors (plus, for `ansi-light`, `border`, `border-blurred`, the
+  scrollbar colors and `block-hover-background`).
 
 ### Added: `Screen::compose_children`
 

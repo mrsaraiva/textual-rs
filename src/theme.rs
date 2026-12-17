@@ -1138,6 +1138,20 @@ pub fn builtin_themes() -> Vec<NamedTheme> {
         t.panel = Some("ansi_default".into());
         t.boost = Some("ansi_default".into());
         t.dark = true;
+        t.variables = vars(&[
+            ("ansi-background", "ansi_black"),
+            ("ansi-foreground", "ansi_white"),
+            ("border-blurred", "ansi_black"),
+            ("block-cursor-foreground", "ansi_black"),
+            ("block-cursor-background", "ansi_white"),
+            ("input-cursor-background", "ansi_black"),
+            ("input-cursor-foreground", "ansi_bright_white"),
+            ("input-cursor-text-style", "none"),
+            ("input-selection-background", "ansi_bright_blue"),
+            ("input-selection-foreground", "ansi_black"),
+            ("screen-selection-background", "ansi_bright_blue"),
+            ("screen-selection-foreground", "ansi_black"),
+        ]);
         t
     });
 
@@ -1155,6 +1169,29 @@ pub fn builtin_themes() -> Vec<NamedTheme> {
         t.panel = Some("ansi_default".into());
         t.boost = Some("ansi_default".into());
         t.dark = false;
+        t.variables = vars(&[
+            ("border", "ansi_blue"),
+            ("border-blurred", "ansi_white"),
+            ("block-cursor-foreground", "ansi_bright_white"),
+            ("block-cursor-background", "ansi_blue"),
+            ("ansi-background", "ansi_white"),
+            ("ansi-foreground", "ansi_black"),
+            ("input-cursor-background", "ansi_bright_white"),
+            ("input-cursor-foreground", "ansi_black"),
+            ("input-cursor-text-style", "reverse"),
+            ("input-selection-background", "ansi_cyan"),
+            ("input-selection-foreground", "ansi_white"),
+            ("scrollbar", "ansi_bright_blue"),
+            ("scrollbar-hover", "ansi_blue"),
+            ("scrollbar-active", "ansi_blue"),
+            ("scrollbar-background", "ansi_white"),
+            ("scrollbar-corner-color", "ansi_default"),
+            ("scrollbar-background-hover", "ansi_white"),
+            ("scrollbar-background-active", "ansi_white"),
+            ("block-hover-background", "ansi_white"),
+            ("screen-selection-background", "ansi_cyan"),
+            ("screen-selection-foreground", "ansi_bright_white"),
+        ]);
         t
     });
 
@@ -1164,6 +1201,27 @@ pub fn builtin_themes() -> Vec<NamedTheme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_theme_variables_override_generate_ansi_colors() {
+        // Python `ansi-dark` / `ansi-light` `variables`, applied by
+        // `_generate_ansi`'s `colors.update(self.variables)`.
+        let dark = get_theme("ansi-dark").unwrap().generate();
+        assert_eq!(dark["block-cursor-background"], Color::ansi_standard(7));
+        assert_eq!(dark["block-cursor-foreground"], Color::ansi_standard(0));
+        assert_eq!(dark["input-selection-background"], Color::ansi_standard(12));
+        assert_eq!(dark["screen-selection-foreground"], Color::ansi_standard(0));
+        // Not overridden: `_generate_ansi`'s own value.
+        assert_eq!(dark["border"], Color::ansi_standard(5));
+
+        let light = get_theme("ansi-light").unwrap().generate();
+        assert_eq!(light["border"], Color::ansi_standard(4));
+        assert_eq!(light["border-blurred"], Color::ansi_standard(7));
+        assert_eq!(light["scrollbar"], Color::ansi_standard(12));
+        assert_eq!(light["scrollbar-background"], Color::ansi_standard(7));
+        assert_eq!(light["block-hover-background"], Color::ansi_standard(7));
+        assert_eq!(light["screen-selection-foreground"], Color::ansi_standard(15));
+    }
 
     #[test]
     fn all_builtins_registered() {
