@@ -7,6 +7,26 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: native ANSI mode emits CSS `ansi_*` colors as ANSI (Python `Color.ansi`)
+
+- **`style::Color` carries an ANSI tag** (`pub ansi: Option<AnsiColor>`,
+  Python `Color.ansi`): `ansi_blue` .. `ansi_bright_white` parse to
+  `Color::ansi_standard(n)` (their usual RGB plus the tag) and `ansi_default`
+  to `Color::ansi_default()` (still transparent RGBA). **Breaking:** struct
+  literals of `Color` need the new field (use `Color::rgb`/`rgba_f`).
+- In native-ANSI mode (`App::native_ansi_color`) tagged colors are emitted
+  natively: SGR 30-37/90-97 foreground, 40-47/100-107 background, and 39/49
+  for `ansi_default`. An ANSI color wins the blend it is the top color of, as
+  in Python (`ansi_blue 50%` stays ANSI blue, `ansi_default` is the terminal
+  default even over a painted parent), and `tint` leaves ANSI colors alone.
+- Truecolor output is unchanged: the tag never alters RGB or alpha math and
+  is only read at emission in native mode.
+- ANSI themes (`ansi-dark`, `ansi-light`) now generate their tokens with a
+  port of Python `ColorSystem._generate_ansi` (`$primary` is `ansi_blue`,
+  `$text`/`$foreground` are `ansi_default`, `$surface`/`$panel` are
+  transparent, shades repeat the base color) instead of the truecolor
+  generator's LAB shades.
+
 ### Added: `Screen::compose_children`
 
 - **`Screen::compose_children()`** composes children directly under the

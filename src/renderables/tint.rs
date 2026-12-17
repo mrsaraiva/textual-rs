@@ -51,6 +51,12 @@ impl<R> Tint<R> {
         // factor is the tint color's alpha and the result is TRUNCATED. Fold the
         // CSS percent in as the blend factor (the tint's alpha), matching the
         // float-faithful composite used everywhere else.
+        //
+        // In native-ANSI mode Python's `tint` returns the base unchanged when
+        // either color is an ANSI color (there is no RGB to blend).
+        if base.emits_native_ansi() || tint.emits_native_ansi() {
+            return base;
+        }
         tint.blend_over_float(base, percent as f32 / 100.0)
     }
 

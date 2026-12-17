@@ -122,10 +122,14 @@ Added during the 1.2 upstream sync (2026-12-16):
   so screen-type rules apply to both the screen node and the body. Idempotent for the modal ports
   (only `align`), but `AddTaskScreen` also carries `border`/`width`/`background` that land on both
   nodes. Move them to `Screen::compose_children` like `questions01`.
-- **Native ANSI mode keeps CSS `ansi_*` colors as RGB:** with the 1.2 native-ANSI theme mode,
-  rich-renderable indexed colors and `dim` reach the terminal natively, but CSS/theme `ansi_*`
-  names (and `ansi_default`) still resolve to RGB. Needs ANSI-preserving colors in
-  `style::Color`. `NO_COLOR` -> `NoColor`/`Monochrome` selection is also not ported.
+- **Truecolor `ansi_*` colors skip the ANSI terminal theme:** in truecolor mode Python's
+  `ANSIToTruecolor` filter maps CSS `ansi_*` colors (and `ansi_default`) through MONOKAI /
+  ALABASTER. Rust keeps emitting their `COLOR_NAME_TO_RGB` values, with `ansi_default`
+  transparent, so truecolor output of `ansi_*` names is unchanged. This only shows for `ansi_*`
+  names in user CSS, or an ANSI theme with `ansi_color = false`. Native mode matches Python.
+- **ANSI theme text-style variables:** `generate_ansi_tokens` ports the color half of Python's
+  `_generate_ansi`; its text-style entries (`button-focus-text-style: b reverse`,
+  `input-cursor-text-style`, ...) are not applied yet.
 - **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
   table-of-contents update when appended headings change (Python does).
 - **Parallel lib tests are flaky:** `cargo test --lib` with default threads fails 2 to 9

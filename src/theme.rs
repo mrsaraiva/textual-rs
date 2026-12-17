@@ -78,12 +78,176 @@ impl NamedTheme {
 
     /// Generate the resolved design-token map for this theme.
     ///
-    /// Port of `ColorSystem._generate` (truecolor) — the ANSI themes
-    /// (`ansi-dark`/`ansi-light`) are intentionally not generated here; they
-    /// resolve through the default path which already handles `ansi_*` names.
+    /// Port of `ColorSystem.generate`: `_generate_ansi` for ANSI themes
+    /// (`ansi: true`, e.g. `ansi-dark`/`ansi-light`), `_generate` otherwise.
     pub fn generate(&self) -> HashMap<String, Color> {
-        generate_tokens(self)
+        if self.ansi {
+            generate_ansi_tokens(self)
+        } else {
+            generate_tokens(self)
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// ANSI token generation (port of ColorSystem._generate_ansi)
+// ---------------------------------------------------------------------------
+
+/// Parse a theme color value, including Python's `<color> <percent>` form
+/// (applied with `multiply_alpha`, which keeps an ANSI color's tag).
+fn parse_token_value(value: &str) -> Option<Color> {
+    let value = value.trim();
+    if let Some((color, percent)) = value.rsplit_once(' ') {
+        if let Some(p) = percent.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+            let color = parse_color_like(color)?;
+            return Some(color.with_alpha(color.a * (p / 100.0)));
+        }
+    }
+    parse_color_like(value)
+}
+
+/// Port of `ColorSystem._generate_ansi` (textual/design.py): ANSI themes map
+/// their tokens straight onto `ansi_*` colors (no LAB shading), so every
+/// token keeps its ANSI tag and native-ANSI mode emits it as an SGR color.
+/// Only color tokens are produced; text-style variables are not colors.
+fn generate_ansi_tokens(theme: &NamedTheme) -> HashMap<String, Color> {
+    let primary = parse(&theme.primary);
+    let secondary = theme.secondary.as_deref().map(parse).unwrap_or(primary);
+    let warning = theme.warning.as_deref().map(parse).unwrap_or(primary);
+    let error = theme.error.as_deref().map(parse).unwrap_or(secondary);
+    let success = theme.success.as_deref().map(parse).unwrap_or(secondary);
+    let accent = theme.accent.as_deref().map(parse).unwrap_or(primary);
+    let background = theme
+        .background
+        .as_deref()
+        .map(parse)
+        .unwrap_or(Color::ansi_default());
+    let foreground = theme
+        .foreground
+        .as_deref()
+        .map(parse)
+        .unwrap_or(Color::ansi_default());
+
+    let transparent = Color::rgba(0, 0, 0, 0);
+    let default = Color::ansi_default();
+    let ansi = Color::ansi_standard;
+    // Python `f"{color.hex} 50%"`, applied with `multiply_alpha`.
+    let half = |c: Color| c.with_alpha(c.a * 0.5);
+
+    let entries: [(&str, Color); 76] = [
+        ("primary", primary),
+        ("secondary", secondary),
+        ("warning", warning),
+        ("error", error),
+        ("success", success),
+        ("accent", accent),
+        ("background", background),
+        ("foreground", foreground),
+        ("primary-background", background),
+        ("secondary-background", background),
+        ("boost", transparent),
+        ("surface", transparent),
+        ("text", default),
+        ("text-muted", half(default)),
+        ("text-disabled", half(default)),
+        ("text-primary", primary),
+        ("text-secondary", secondary),
+        ("text-warning", warning),
+        ("text-error", error),
+        ("text-success", success),
+        ("text-accent", accent),
+        ("panel", transparent),
+        ("primary-muted", half(primary)),
+        ("secondary-muted", half(secondary)),
+        ("warning-muted", half(warning)),
+        ("error-muted", half(error)),
+        ("success-muted", half(success)),
+        ("accent-muted", half(accent)),
+        ("foreground-muted", half(default)),
+        ("background-muted", half(default)),
+        ("block-cursor-foreground", default),
+        ("block-cursor-background", ansi(5)),
+        ("block-cursor-blurred-foreground", default),
+        ("block-cursor-blurred-background", default),
+        ("block-hover-background", default),
+        ("border", ansi(5)),
+        ("border-blurred", ansi(0)),
+        // Python spells this key `surface-actrive`; kept verbatim.
+        ("surface-actrive", transparent),
+        ("scrollbar", ansi(4)),
+        ("scrollbar-hover", ansi(4)),
+        ("scrollbar-active", ansi(12)),
+        ("scrollbar-background", ansi(0)),
+        ("scrollbar-corner-color", default),
+        ("scrollbar-background-hover", ansi(0)),
+        ("scrollbar-background-active", ansi(0)),
+        ("link-background", transparent),
+        ("link-background-hover", ansi(12)),
+        ("link-color", ansi(4)),
+        ("link-color-hover", ansi(15)),
+        ("footer-foreground", default),
+        ("footer-background", default),
+        ("footer-key-foreground", ansi(5)),
+        ("footer-key-background", transparent),
+        ("footer-description-foreground", default),
+        ("footer-description-background", default),
+        ("footer-item-background", default),
+        ("input-cursor-background", default),
+        ("input-cursor-foreground", default),
+        ("input-selection-background", ansi(6)),
+        ("input-selection-foreground", default),
+        ("markdown-h1-color", ansi(5)),
+        ("markdown-h1-background", transparent),
+        ("markdown-h2-color", ansi(12)),
+        ("markdown-h2-background", transparent),
+        ("markdown-h3-color", ansi(4)),
+        ("markdown-h3-background", transparent),
+        ("markdown-h4-color", ansi(6)),
+        ("markdown-h4-background", transparent),
+        ("markdown-h5-color", ansi(6)),
+        ("markdown-h5-background", transparent),
+        ("markdown-h6-color", ansi(6)),
+        ("markdown-h6-background", transparent),
+        ("button-foreground", default),
+        ("button-color-foreground", default),
+        ("screen-selection-background", ansi(6)),
+        ("screen-selection-foreground", ansi(0)),
+    ];
+    let mut colors: HashMap<String, Color> = entries
+        .into_iter()
+        .map(|(name, color)| (name.to_string(), color))
+        .collect();
+
+    const SHADE_COLORS: [&str; 13] = [
+        "primary",
+        "secondary",
+        "primary-background",
+        "secondary-background",
+        "background",
+        "foreground",
+        "panel",
+        "boost",
+        "surface",
+        "warning",
+        "error",
+        "success",
+        "accent",
+    ];
+    for shade in 1..=NUMBER_OF_SHADES {
+        for name in SHADE_COLORS {
+            let color = colors[name];
+            colors.insert(format!("{name}-lighten-{shade}"), color);
+            colors.insert(format!("{name}-darken-{shade}"), color);
+        }
+    }
+
+    // `colors.update(self.variables)`: color-valued variables override.
+    for (name, value) in &theme.variables {
+        if let Some(color) = parse_token_value(value) {
+            colors.insert(name.clone(), color);
+        }
+    }
+    colors
 }
 
 // ---------------------------------------------------------------------------
@@ -173,8 +337,8 @@ fn generate_tokens(theme: &NamedTheme) -> HashMap<String, Color> {
         .map(parse)
         .unwrap_or_else(|| background.inverse());
 
-    // Colored text + panel/boost. (`background.ansi` is always None here — ANSI
-    // themes are not generated.)
+    // Colored text + panel/boost. (Python's `background.ansi` branch does not
+    // apply here: ANSI themes go through `generate_ansi_tokens`.)
     let mut boost = Color::rgba_f(0, 0, 0, 0.0); // TRANSPARENT
     let contrast_full = contrast_text(background).with_alpha(1.0);
     colors.insert(
