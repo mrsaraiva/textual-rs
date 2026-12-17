@@ -368,6 +368,14 @@ impl MarkdownBlocks {
         self.groups.iter().map(|group| group.start_line).collect()
     }
 
+    /// Where the next [`append`](Self::append) re-parses from: `(byte, line)`
+    /// of a top-level block start. Everything before it is final, so callers
+    /// can update document-wide derived data (the heading list) from the
+    /// re-parsed tail only.
+    pub(super) fn resume_point(&self) -> (usize, usize) {
+        (self.resume_byte, self.resume_line)
+    }
+
     #[cfg(test)]
     pub(super) fn last_parsed_line(&self) -> usize {
         self.last_parsed_line

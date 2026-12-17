@@ -10,6 +10,7 @@ use crate::event::Event;
 use crate::message::ActionDispatchRequested;
 use crate::widgets::markdown_model::{
     MarkdownBlock, parse_markdown_blocks, parse_markdown_headings,
+    parse_markdown_headings_with_lines,
 };
 
 use super::{NodeSeed, Vertical, Widget, helpers::border_spacing_from_style};
@@ -469,6 +470,11 @@ pub struct Markdown {
     /// A self-targeted flush command is queued (coalesces repeated appends
     /// within one dispatch into a single splice).
     flush_requested: bool,
+    /// Document headings as `(level, title, source line)`, kept up to date
+    /// incrementally across appends (Python `Markdown.table_of_contents`).
+    headings: Vec<(usize, String, usize)>,
+    /// A `TableOfContentsUpdated` message is owed, posted by the next flush.
+    toc_pending: bool,
     seed: NodeSeed,
 }
 
@@ -490,6 +496,8 @@ impl Clone for Markdown {
             can_focus: self.can_focus,
             blocks: Default::default(),
             flush_requested: false,
+            headings: Vec::new(),
+            toc_pending: false,
             seed: self.seed.clone(),
         };
         cloned.rebuild_blocks();
@@ -2630,6 +2638,21 @@ impl Markdown {
     /// The blocks are measured by the next layout pass.
     fn rebuild_blocks(&mut self) {
         self.blocks.reset(&self.markup);
+        self.headings = parse_markdown_headings_with_lines(&self.markup);
+    }
+
+    /// The document's table of contents as `(level, title, block_id)` (Python
+    /// `Markdown.table_of_contents`), the payload of
+    /// [`MarkdownTableOfContentsUpdated`](crate::message::MarkdownTableOfContentsUpdated).
+    pub fn table_of_contents(&self) -> Vec<(usize, String, String)> {
+        let ids = super::markdown_viewer::heading_block_ids(
+            self.headings.iter().map(|(_, title, _)| title.as_str()),
+        );
+        self.headings
+            .iter()
+            .zip(ids)
+            .map(|((level, title, _), id)| (*level, title.clone(), id))
+            .collect()
     }
 
     fn with_markup(markup: String, shared_markup: Option<Arc<RwLock<String>>>) -> Self {
@@ -2640,6 +2663,8 @@ impl Markdown {
             can_focus: false,
             blocks: Default::default(),
             flush_requested: false,
+            headings: Vec::new(),
+            toc_pending: false,
             seed: NodeSeed::default(),
         };
         markdown.rebuild_blocks();
@@ -2673,10 +2698,13 @@ impl Markdown {
     ///
     /// On a mounted widget the block widgets are replaced by the same
     /// post-dispatch flush that applies other deferred widget commands (see
-    /// [`append`](Self::append)).
+    /// [`append`](Self::append)), which also posts
+    /// [`MarkdownTableOfContentsUpdated`](crate::message::MarkdownTableOfContentsUpdated)
+    /// (Python `update` posts `TableOfContentsUpdated` every time).
     pub fn set_markup(&mut self, markup: impl Into<String>) {
         self.markup = markup.into();
         self.rebuild_blocks();
+        self.toc_pending = true;
         self.request_flush();
     }
 
@@ -2703,6 +2731,11 @@ impl Markdown {
     ///
     /// On a widget driven by shared markup (`MarkdownViewer`), the fragment
     /// is appended to the shared source too, so the next sync keeps it.
+    ///
+    /// When the append changes the document's headings, the same flush posts
+    /// [`MarkdownTableOfContentsUpdated`](crate::message::MarkdownTableOfContentsUpdated)
+    /// (Python posts it when the re-parsed blocks contain a header); an
+    /// append that leaves the heading list as it was posts nothing.
     pub fn append(&mut self, markdown: &str) {
         if markdown.is_empty() {
             return;
@@ -2713,8 +2746,39 @@ impl Markdown {
         {
             current.push_str(markdown);
         }
+        let (resume_byte, resume_line) = self.blocks.resume_point();
         self.blocks.append(&self.markup);
+        self.update_headings_from(resume_byte, resume_line);
         self.request_flush();
+    }
+
+    /// Re-derive the heading list after an append: headings before the
+    /// re-parse point (a top-level block start) are final, so only the tail
+    /// from `(byte, line)` is scanned, keeping appends linear in the size of
+    /// the re-parsed tail. Marks a table-of-contents update as owed when the
+    /// `(level, title)` list changed.
+    fn update_headings_from(&mut self, byte: usize, line: usize) {
+        let tail = self.markup.get(byte..).unwrap_or("");
+        let mut headings: Vec<(usize, String, usize)> = self
+            .headings
+            .iter()
+            .filter(|(_, _, heading_line)| *heading_line < line)
+            .cloned()
+            .collect();
+        headings.extend(
+            parse_markdown_headings_with_lines(tail)
+                .into_iter()
+                .map(|(level, title, tail_line)| (level, title, tail_line + line)),
+        );
+        let changed = headings.len() != self.headings.len()
+            || headings
+                .iter()
+                .zip(&self.headings)
+                .any(|(new, old)| new.0 != old.0 || new.1 != old.1);
+        self.headings = headings;
+        if changed {
+            self.toc_pending = true;
+        }
     }
 
     /// Get a [`MarkdownStream`](crate::widgets::MarkdownStream) that appends
@@ -2740,10 +2804,17 @@ impl Markdown {
     }
 
     /// Splice any staged block widget changes into the arena tree (one
-    /// deferred `SpliceChildren` command, applied by the current flush).
+    /// deferred `SpliceChildren` command, applied by the current flush), and
+    /// post an owed table-of-contents update.
     pub(crate) fn flush_pending_children(&mut self, ctx: &mut crate::event::WidgetCtx) {
         self.flush_requested = false;
         self.blocks.flush(ctx);
+        if self.toc_pending {
+            self.toc_pending = false;
+            ctx.post_message(crate::message::MarkdownTableOfContentsUpdated {
+                headings: self.table_of_contents(),
+            });
+        }
     }
 
     /// Queue one self-targeted command that splices the staged block changes,
@@ -2754,7 +2825,7 @@ impl Markdown {
     /// provide it. Without one (before mount, or the shared-markup sync in
     /// `on_layout`), the `Tick` handler flushes instead.
     fn request_flush(&mut self) {
-        if self.flush_requested || !self.blocks.has_pending_children() {
+        if self.flush_requested || (!self.blocks.has_pending_children() && !self.toc_pending) {
             return;
         }
         let Some(node) = crate::runtime::dispatch_ctx::dispatch_recipient() else {

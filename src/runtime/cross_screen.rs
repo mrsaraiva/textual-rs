@@ -34,12 +34,13 @@ use crate::widgets::Widget;
 /// - [`Name`](Self::Name): the topmost stacked screen whose [`crate::screen::Screen::name`]
 ///   or mode name (from `switch_mode`) equals the given string; name
 ///   collisions resolve to the topmost match (the Python `get_screen`
-///   semantic). NOTE: the default `Screen::name()` is `"Screen"`, so name
+///   semantic). The current mode's stack is searched first, then the
+///   inactive modes' stacks. NOTE: the default `Screen::name()` is `"Screen"`, so name
 ///   addressing is only as reliable as the port's naming discipline; prefer
 ///   [`Tree`](Self::Tree) when a tree id is available.
 /// - [`Tree`](Self::Tree): the live tree with this exact
 ///   [`WidgetTree::tree_id`] (process-unique, collision-free), searched over
-///   the screen stack plus the app root. A popped screen's id resolves to
+///   every mode's screen stack plus the app root. A popped screen's id resolves to
 ///   nothing, never to a different screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenRef<'a> {
@@ -60,7 +61,12 @@ impl App {
         match screen {
             ScreenRef::Active => self.active_widget_tree().map(WidgetTree::tree_id),
             ScreenRef::AppRoot => self.widget_tree.as_ref().map(WidgetTree::tree_id),
-            ScreenRef::Name(name) => self.screen_stack.find_tree_id_by_name(name),
+            // The active stack first, then the inactive modes' stacks.
+            ScreenRef::Name(name) => self.screen_stack.find_tree_id_by_name(name).or_else(|| {
+                self.mode_stacks
+                    .values()
+                    .find_map(|stack| stack.find_tree_id_by_name(name))
+            }),
             ScreenRef::Tree(id) => self.tree_by_id(id).map(WidgetTree::tree_id),
         }
     }

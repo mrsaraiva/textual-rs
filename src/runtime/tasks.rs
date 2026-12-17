@@ -414,6 +414,9 @@ pub enum PushScreenWaitError {
     NoActiveWorker,
     /// The app shut down before the screen was dismissed.
     Disconnected,
+    /// `push_screen_wait_to_mode` named a mode with no screen stack (not
+    /// registered, or never switched to). Python `UnknownModeError`.
+    UnknownMode(String),
 }
 
 impl std::fmt::Display for PushScreenWaitError {
@@ -425,6 +428,7 @@ impl std::fmt::Display for PushScreenWaitError {
                 "push_screen_wait must be called from a worker thread, not the app thread"
             ),
             Self::Disconnected => write!(f, "App shut down before the screen was dismissed"),
+            Self::UnknownMode(mode) => write!(f, "No such mode {mode:?}"),
         }
     }
 }
@@ -445,6 +449,16 @@ impl std::error::Error for PushScreenWaitError {}
 pub(crate) fn push_screen_wait(
     screen: Box<dyn Screen>,
 ) -> Result<ScreenResult, PushScreenWaitError> {
+    push_screen_wait_in(screen, None)
+}
+
+/// [`push_screen_wait`] onto the stack of `mode` (`None` = the current mode),
+/// Python `push_screen_wait(screen, mode=mode)`. `Err(UnknownMode)` when the
+/// mode has no stack.
+pub(crate) fn push_screen_wait_in(
+    screen: Box<dyn Screen>,
+    mode: Option<String>,
+) -> Result<ScreenResult, PushScreenWaitError> {
     if !ui_thread_running() {
         return Err(PushScreenWaitError::NotRunning);
     }
@@ -462,23 +476,32 @@ pub(crate) fn push_screen_wait(
     // Post the push onto the UI thread. `push_screen_with_callback` registers a
     // callback the runtime invokes when the screen is dismissed (popped); that
     // callback forwards the result over our channel.
-    let push = move |app: &mut crate::runtime::App| {
-        app.push_screen_with_callback(
-            screen,
+    let target_mode = mode.clone();
+    let push = move |app: &mut crate::runtime::App| -> bool {
+        let callback: crate::screen::ScreenResultCallback =
             Box::new(move |result: ScreenResult| {
                 // Worker may already be gone (app shutdown / detached); ignore.
                 let _ = result_tx.send(result);
-            }),
-        );
+            });
+        match target_mode {
+            Some(mode) => app.push_screen_to_mode_with_callback(&mode, screen, callback),
+            None => {
+                app.push_screen_with_callback(screen, callback);
+                true
+            }
+        }
     };
 
     // `call_from_thread` itself blocks only until the push has run on the UI
     // thread (fast); the screen lifetime is governed by the dismissal channel.
-    call_from_thread(push).map_err(|err| match err {
+    let pushed = call_from_thread(push).map_err(|err| match err {
         CallFromThreadError::NotRunning => PushScreenWaitError::NotRunning,
         CallFromThreadError::SameThread => PushScreenWaitError::NoActiveWorker,
         CallFromThreadError::Disconnected => PushScreenWaitError::Disconnected,
     })?;
+    if !pushed {
+        return Err(PushScreenWaitError::UnknownMode(mode.unwrap_or_default()));
+    }
 
     // Suspend the worker until the screen is dismissed (the callback sends), or
     // the app shuts down (callback dropped → channel closed → Disconnected).
@@ -817,6 +840,32 @@ mod tests {
         assert!(is_ui_thread());
         let result = push_screen_wait(Box::new(AnswerScreen));
         assert!(matches!(result, Err(PushScreenWaitError::NoActiveWorker)));
+        unregister_ui_thread();
+    }
+
+    /// `push_screen_wait_to_mode` naming a mode without a stack fails fast with
+    /// `UnknownMode` (Python `UnknownModeError`) instead of blocking.
+    #[test]
+    fn push_screen_wait_to_unknown_mode_errors() {
+        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut app = crate::runtime::App::new().expect("app should initialize");
+        register_ui_thread();
+        let worker = std::thread::spawn(|| {
+            crate::runtime::App::push_screen_wait_to_mode("nope", Box::new(AnswerScreen))
+        });
+        for _ in 0..2000 {
+            for job in drain_call_from_thread_jobs() {
+                job(&mut app);
+            }
+            if worker.is_finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let result = worker.join().expect("worker joined");
+        assert!(matches!(result, Err(PushScreenWaitError::UnknownMode(ref m)) if m == "nope"));
+        assert_eq!(app.screen_count(), 0);
         unregister_ui_thread();
     }
 

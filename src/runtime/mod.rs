@@ -23,12 +23,19 @@ mod overlay_focus_regression;
 mod pointer_focus_regression;
 #[cfg(test)]
 mod screen_padding_click_regression;
+#[cfg(test)]
+mod signals_regression;
+#[cfg(test)]
+mod modes_regression;
 mod widget_ctx;
 mod helpers;
 mod layers;
 pub mod pilot;
 mod render;
 mod routing;
+mod modes;
+mod signals;
+pub use signals::{DEFAULT_MODE, ScreenInfo};
 mod tasks;
 mod timers;
 mod types;
@@ -836,12 +843,19 @@ pub struct App {
     screen_stack: ScreenStack,
     /// Mode registry: maps mode names to screen factory functions.
     ///
-    /// When `switch_mode()` is called, the current mode screen (if any) is
-    /// popped and a new screen is created from the named factory. This follows
-    /// the Python Textual MODES pattern.
+    /// The first `switch_mode()` to a mode creates its base screen from the
+    /// named factory; later switches resume the mode's kept stack. This
+    /// follows the Python Textual MODES pattern.
     modes: HashMap<String, Box<dyn Fn() -> Box<dyn crate::screen::Screen> + Send + Sync>>,
     /// The name of the currently active mode, if any.
     current_mode: Option<String>,
+    /// Parked screen stacks of the modes that are not current, keyed by mode
+    /// name (`DEFAULT_MODE` for the default mode while a named mode is
+    /// current). The current mode's stack is `screen_stack`. Python
+    /// `App._screen_stacks`.
+    mode_stacks: HashMap<String, ScreenStack>,
+    /// App-level signals (theme/suspend/resume/mode/screen changes).
+    signals: signals::AppSignals,
     /// Count of suspend-process requests observed while headless.
     ///
     /// The live `action_suspend_process` sends a real `SIGTSTP` to the current
@@ -1005,6 +1019,8 @@ impl App {
             screen_stack: ScreenStack::new(),
             modes: HashMap::new(),
             current_mode: None,
+            mode_stacks: HashMap::new(),
+            signals: signals::AppSignals::default(),
             check_action_fn: None,
             keymap: crate::bindings::Keymap::new(),
             bindings_clash_fn: None,
@@ -1400,19 +1416,22 @@ impl App {
         std::mem::take(&mut self.pending_app_messages)
     }
 
-    /// Pop the active screen if its handler staged a dismissal via
+    /// Dismiss every screen whose handler staged a dismissal via
     /// `ScreenMessageCtx::dismiss(..)`. The staged [`ScreenResult`] becomes the
     /// pending result so the screen's callback receives the handler's value.
+    ///
+    /// Python 8.0.0 parity: a screen that is not the active top (below it, or
+    /// in an inactive mode's stack) is dismissed too, rather than ignored
+    /// (see [`App::dismiss_screen_on`]).
     pub(super) fn drain_screen_dismissals(&mut self) {
-        while let Some(result) = self.screen_stack.take_active_dismissal() {
-            // dismiss_screen sets the pending result, pops, and invokes the
+        while let Some((tree_id, result)) = self.take_staged_dismissal() {
+            // Sets the pending result, removes the screen, and invokes the
             // registered callback with the value.
-            if !self.dismiss_screen(result) {
-                break;
+            if self.dismiss_screen_in_tree(tree_id, result) {
+                // The stacks changed; force a relayout + full repaint so the
+                // screen below is re-rendered on this frame.
+                self.pending_force_relayout = true;
             }
-            // The active tree changed; force a relayout + full repaint so the
-            // screen below is re-rendered on this frame.
-            self.pending_force_relayout = true;
         }
     }
 
@@ -1533,8 +1552,9 @@ impl App {
     }
 
     /// Find a widget tree by its process-unique [`WidgetTree::tree_id`], over
-    /// the screen stack (top-down) plus the app-root tree. `None` when no live
-    /// tree carries that id (e.g. its screen was popped).
+    /// the screen stack (top-down), the inactive modes' stacks, plus the
+    /// app-root tree. `None` when no live tree carries that id (e.g. its
+    /// screen was popped).
     pub fn tree_by_id(&self, tree_id: u64) -> Option<&WidgetTree> {
         for index in (0..self.screen_stack.len()).rev() {
             if let Some(entry) = self.screen_stack.get(index)
@@ -1542,6 +1562,13 @@ impl App {
             {
                 return Some(&entry.widget_tree);
             }
+        }
+        if let Some(tree) = self
+            .mode_stacks
+            .values()
+            .find_map(|stack| stack.tree_by_id(tree_id))
+        {
+            return Some(tree);
         }
         self.widget_tree
             .as_ref()
@@ -1560,6 +1587,13 @@ impl App {
                 .screen_stack
                 .get_mut(i)
                 .map(|entry| &mut entry.widget_tree);
+        }
+        if let Some(tree) = self
+            .mode_stacks
+            .values_mut()
+            .find_map(|stack| stack.tree_by_id_mut(tree_id))
+        {
+            return Some(tree);
         }
         self.widget_tree
             .as_mut()
@@ -2420,8 +2454,16 @@ impl App {
             return false;
         };
         let screen = factory();
-        let _ = self.pop_screen();
-        self.push_screen(screen);
+        // Python `switch_screen` replaces the top and publishes
+        // `screen_change_signal` once, for the new top.
+        let left_mode = self
+            .pop_screen_active()
+            .is_some_and(|(_result, left_mode)| left_mode);
+        self.push_screen_active(screen, None);
+        if left_mode {
+            self.publish_signal(|s| &mut s.mode_change, DEFAULT_MODE.to_string());
+        }
+        self.publish_active_screen_change();
         true
     }
 
@@ -2501,6 +2543,21 @@ impl App {
             self.headless_suspend_count = self.headless_suspend_count.saturating_add(1);
             return true;
         }
+        // Python `action_suspend_process`: publish the suspend signal while
+        // still in application mode, before the terminal is released.
+        self.publish_signal(|s| &mut s.app_suspend, ());
+        let resumed = self.suspend_process_and_restore();
+        // Python publishes `app_resume_signal` when the driver reports the
+        // process is back (`Driver.SignalResume`). Here the suspend call
+        // returns once the process continues, so publish after the terminal
+        // restore (also when suspending failed, keeping the pair balanced).
+        self.publish_signal(|s| &mut s.app_resume, ());
+        resumed
+    }
+
+    /// Release the terminal, suspend the process, then restore the terminal.
+    /// The body of [`Self::action_suspend_process`] between its signals.
+    fn suspend_process_and_restore(&mut self) -> bool {
         let was_started = self.driver.started();
         if was_started && self.driver.stop().is_err() {
             self.action_notify(
@@ -3250,6 +3307,22 @@ impl App {
         tasks::push_screen_wait(screen)
     }
 
+    /// [`push_screen_wait`](Self::push_screen_wait) onto the stack of `mode`
+    /// (Python `push_screen_wait(screen, mode=mode)`); see
+    /// [`push_screen_to_mode`](Self::push_screen_to_mode). Pushing to an
+    /// inactive mode does not show the screen until the app switches to it.
+    ///
+    /// # Errors
+    ///
+    /// As [`push_screen_wait`](Self::push_screen_wait), plus
+    /// [`PushScreenWaitError::UnknownMode`] when `mode` has no screen stack.
+    pub fn push_screen_wait_to_mode(
+        mode: &str,
+        screen: Box<dyn crate::screen::Screen>,
+    ) -> std::result::Result<crate::screen::ScreenResult, PushScreenWaitError> {
+        tasks::push_screen_wait_in(screen, Some(mode.to_string()))
+    }
+
     /// Typed `query_one` upgrade: selector must match exactly one node whose
     /// concrete type is `W`.
     ///
@@ -3514,10 +3587,15 @@ impl App {
     /// Register (or replace) a named theme in the global catalog.
     ///
     /// Mirrors Python `App.register_theme`.
+    ///
+    /// Replacing the definition of the ACTIVE theme regenerates the live token
+    /// map (the active palette changes), so it publishes
+    /// [`App::theme_changed_signal`]. Registering any other theme does not.
     pub fn register_theme(&mut self, theme: crate::theme::NamedTheme) {
+        let replaces_active = theme.name == self.theme_name;
         // Re-registering the ACTIVE theme may change its `ansi` flag; Python's
         // `native_ansi_color` reads `current_theme.ansi` live.
-        if theme.name == self.theme_name && theme.ansi != self.theme_ansi {
+        if replaces_active && theme.ansi != self.theme_ansi {
             let native_before = self.native_ansi_color();
             self.theme_ansi = theme.ansi;
             if self.native_ansi_color() != native_before {
@@ -3525,6 +3603,9 @@ impl App {
             }
         }
         crate::theme::register_theme(theme);
+        if replaces_active {
+            self.publish_theme_changed();
+        }
     }
 
     /// Names of all registered themes, sorted (Python `App.available_themes`).
@@ -3566,6 +3647,9 @@ impl App {
         }
         let native_before = self.native_ansi_color();
         let named = crate::theme::get_theme(name);
+        // Python publishes `theme_changed_signal` from the `theme` reactive's
+        // watcher, which only fires when the value actually changes.
+        let changed = self.theme_name != name;
         self.theme_name = name.to_string();
         self.dark_mode = named.as_ref().map(|t| t.dark).unwrap_or(true);
         // Python `native_ansi_color` reads `current_theme.ansi`, and
@@ -3577,6 +3661,9 @@ impl App {
         }
         self.rebuild_base_from_active_theme();
         self.refresh_css_for_theme();
+        if changed {
+            self.publish_theme_changed();
+        }
         true
     }
 
@@ -4102,9 +4189,26 @@ impl App {
     /// Push a screen onto the screen stack.
     ///
     /// Suspends the currently active screen (if any) and mounts the new one.
+    /// To push onto an inactive mode's stack, use
+    /// [`push_screen_to_mode`](Self::push_screen_to_mode).
     pub fn push_screen(&mut self, screen: Box<dyn crate::screen::Screen>) {
+        self.push_screen_active(screen, None);
+        self.publish_active_screen_change();
+    }
+
+    /// Push onto the active stack without publishing `screen_change_signal`
+    /// (shared by `push_screen`, `push_screen_with_callback` and the
+    /// single-publish `action_switch_screen`).
+    pub(super) fn push_screen_active(
+        &mut self,
+        screen: Box<dyn crate::screen::Screen>,
+        callback: Option<crate::screen::ScreenResultCallback>,
+    ) {
         self.dispatch_screen_lifecycle_event(Event::ScreenSuspend);
-        self.screen_stack.push(screen);
+        match callback {
+            Some(callback) => self.screen_stack.push_with_callback(screen, callback),
+            None => self.screen_stack.push(screen),
+        }
         self.honor_screen_auto_focus();
         // The active tree changed; force a relayout + full repaint, and re-sync
         // live notifications onto the new screen's own ToastRack.
@@ -4200,56 +4304,77 @@ impl App {
         screen: Box<dyn crate::screen::Screen>,
         callback: crate::screen::ScreenResultCallback,
     ) {
-        self.dispatch_screen_lifecycle_event(Event::ScreenSuspend);
-        self.screen_stack.push_with_callback(screen, callback);
-        self.honor_screen_auto_focus();
-        // The active tree changed; force a relayout + full repaint, and re-sync
-        // live notifications onto the new screen's own ToastRack.
-        self.pending_force_relayout = true;
-        self.mark_notifications_for_resync();
+        self.push_screen_active(screen, Some(callback));
+        self.publish_active_screen_change();
     }
 
     /// Dismiss the topmost screen with an optional result value.
     ///
     /// Sets the pending result and then pops the screen. If the screen was
     /// pushed with a callback, the callback is invoked with the result.
-    /// If the popped screen was a mode screen, `current_mode` is cleared.
+    /// If the popped screen was a mode's base screen, the app returns to the
+    /// default mode. To dismiss a screen that is not the active top (below the
+    /// top, or in an inactive mode), use
+    /// [`dismiss_screen_on`](Self::dismiss_screen_on).
     pub fn dismiss_screen(&mut self, result: crate::screen::ScreenResult) -> bool {
-        if self.screen_stack.dismiss(result) {
-            if let Some((_screen, _result, mode_name)) = self.screen_stack.pop() {
-                if mode_name.is_some() {
-                    self.current_mode = None;
-                }
-                self.dispatch_screen_lifecycle_event(Event::ScreenResume);
-                // Re-sync live notifications onto the resumed tree's ToastRack.
-                self.mark_notifications_for_resync();
-            }
-            true
-        } else {
-            false
+        if !self.screen_stack.dismiss(result) {
+            return false;
         }
+        if let Some((_screen, _result, mode_name)) = self.screen_stack.pop() {
+            self.after_active_pop(mode_name.is_some());
+        }
+        true
     }
 
     /// Pop the topmost screen from the screen stack.
     ///
     /// Unmounts the popped screen and resumes the one below (if any).
-    /// If the popped screen was a mode screen, `current_mode` is cleared.
-    /// Returns `None` if the stack is empty.
+    /// If the popped screen was a mode's base screen, the app returns to the
+    /// default mode. Returns `None` if the stack is empty.
     pub fn pop_screen(&mut self) -> Option<crate::screen::ScreenResult> {
-        let popped = self.screen_stack.pop().map(|(_screen, result, mode_name)| {
-            if mode_name.is_some() {
-                self.current_mode = None;
-            }
-            self.dispatch_screen_lifecycle_event(Event::ScreenResume);
-            // The active tree changed; force a relayout + full repaint.
-            self.pending_force_relayout = true;
-            result
-        });
-        if popped.is_some() {
-            // Re-sync live notifications onto the resumed tree's ToastRack.
-            self.mark_notifications_for_resync();
+        let (result, left_mode) = self.pop_screen_active()?;
+        self.publish_after_active_pop(left_mode);
+        Some(result)
+    }
+
+    /// Pop the active stack's top without publishing signals (shared by
+    /// `pop_screen` and the single-publish `action_switch_screen`). The flag
+    /// reports whether popping a mode's base screen returned the app to the
+    /// default mode.
+    pub(super) fn pop_screen_active(&mut self) -> Option<(crate::screen::ScreenResult, bool)> {
+        let (_screen, result, mode_name) = self.screen_stack.pop()?;
+        let left_mode = mode_name.is_some();
+        self.after_active_pop_quiet(left_mode);
+        Some((result, left_mode))
+    }
+
+    /// Shared tail of an active-stack pop: return to the default mode when a
+    /// mode's base screen was popped, resume, and publish the changes.
+    fn after_active_pop(&mut self, popped_mode_base: bool) {
+        self.after_active_pop_quiet(popped_mode_base);
+        self.publish_after_active_pop(popped_mode_base);
+    }
+
+    fn after_active_pop_quiet(&mut self, popped_mode_base: bool) {
+        if popped_mode_base {
+            // The mode's stack is now empty: fall back to the default mode's
+            // (parked) stack, so the app shows its own compose tree again.
+            self.return_to_default_mode();
         }
-        popped
+        self.dispatch_screen_lifecycle_event(Event::ScreenResume);
+        // The active tree changed; force a relayout + full repaint, and re-sync
+        // live notifications onto the resumed tree's ToastRack.
+        self.pending_force_relayout = true;
+        self.mark_notifications_for_resync();
+    }
+
+    /// Publish the signals of an active-stack pop (Python `pop_screen`
+    /// publishes `screen_change_signal`; leaving a mode also changes it).
+    pub(super) fn publish_after_active_pop(&mut self, left_mode: bool) {
+        if left_mode {
+            self.publish_signal(|s| &mut s.mode_change, DEFAULT_MODE.to_string());
+        }
+        self.publish_active_screen_change();
     }
 
     /// Number of screens on the stack.
@@ -4273,9 +4398,9 @@ impl App {
 
     /// Register a named mode with a screen factory function.
     ///
-    /// When `switch_mode(name)` is called, the factory creates a new screen
-    /// instance that is pushed onto the screen stack. This follows the Python
-    /// Textual MODES pattern where each mode maps to a screen factory.
+    /// The first `switch_mode(name)` calls the factory to create the mode's
+    /// base screen and starts the mode's own screen stack. This follows the
+    /// Python Textual MODES pattern where each mode maps to a screen factory.
     ///
     /// # Example
     /// ```ignore
@@ -4292,10 +4417,12 @@ impl App {
 
     /// Switch to a named mode.
     ///
-    /// If there is a current mode screen, it is removed from the screen stack
-    /// (even if transient screens are on top of it). Then the factory for
-    /// `name` is called to create a new screen, which is pushed as a mode
-    /// screen.
+    /// Python parity (`App.switch_mode`): every mode owns its own screen
+    /// stack. The current mode's stack (with any screens pushed on it) is
+    /// suspended and kept; the target mode's stack is resumed if it was
+    /// visited before, otherwise it is created with the mode's base screen
+    /// from its factory. Publishes `mode_change_signal` then
+    /// `screen_change_signal`.
     ///
     /// Returns `true` if the mode was switched, `false` if the mode name is
     /// not registered or is already the current mode.
@@ -4306,34 +4433,49 @@ impl App {
         }
 
         // Verify the mode is registered.
-        let factory = match self.modes.get(name) {
-            Some(f) => f,
-            None => return false,
+        let Some(factory) = self.modes.get(name) else {
+            return false;
         };
 
-        // Create the new screen from the factory before popping the old one,
-        // so that if the factory panics the old screen is still intact.
-        let new_screen = factory();
+        // Create a first-visit base screen before parking the current stack,
+        // so that if the factory panics the current mode is still intact.
+        let new_screen = (!self.mode_stacks.contains_key(name)).then(factory);
 
         self.dispatch_screen_lifecycle_event(Event::ScreenSuspend);
 
-        // Remove the current mode screen by its mode tag (safe even if
-        // transient screens are on top).
-        if let Some(mode) = self.current_mode.take() {
-            self.screen_stack.pop_mode(&mode);
-        }
+        // Park the current mode's stack.
+        let previous_mode = self.current_mode_name().to_string();
+        let mut previous = std::mem::take(&mut self.screen_stack);
+        previous.suspend_top();
+        self.mode_stacks.insert(previous_mode, previous);
 
-        // Push the new mode screen with its mode tag.
-        self.screen_stack.push_mode(new_screen, name.to_string());
-        let _ = self.focus_first_in_active_tree();
+        // Resume the target mode's stack, or start it with its base screen.
+        match new_screen {
+            Some(screen) => self.screen_stack.push_mode(screen, name.to_string()),
+            None => {
+                self.screen_stack = self.mode_stacks.remove(name).unwrap_or_default();
+                self.screen_stack.resume_top();
+            }
+        }
         self.current_mode = Some(name.to_string());
+        if self
+            .active_widget_tree()
+            .is_some_and(|tree| focused_node_id_tree(tree).is_none())
+        {
+            self.honor_screen_auto_focus();
+        }
         self.dispatch_screen_lifecycle_event(Event::ScreenResume);
-        // Re-sync live notifications onto the new mode screen's ToastRack.
+        // The active tree changed; force a relayout + full repaint, and re-sync
+        // live notifications onto the new mode screen's ToastRack.
+        self.pending_force_relayout = true;
         self.mark_notifications_for_resync();
+        self.publish_signal(|s| &mut s.mode_change, name.to_string());
+        self.publish_active_screen_change();
         true
     }
 
-    /// The name of the currently active mode, if any.
+    /// The name of the currently active mode, if any (`None` in the default
+    /// mode).
     pub fn current_mode(&self) -> Option<&str> {
         self.current_mode.as_deref()
     }
@@ -4345,21 +4487,28 @@ impl App {
 
     /// Remove a registered mode by name.
     ///
-    /// If the removed mode is the current mode, the mode screen is removed
-    /// from the stack (even if transient screens are above it) and
-    /// `current_mode` is reset to `None`.
+    /// The mode's screen stack is discarded (its screens are unmounted
+    /// without invoking their result callbacks, as Python `remove_mode`
+    /// removes them). If the removed mode is the current mode the app returns
+    /// to the default mode (Python raises `ActiveModeError` instead; the
+    /// pre-existing Rust behavior is kept).
     ///
     /// Returns `true` if the mode existed and was removed.
     pub fn remove_mode(&mut self, name: &str) -> bool {
         if self.modes.remove(name).is_none() {
             return false;
         }
-        // If we just removed the active mode, pop its tagged screen.
         if self.current_mode.as_deref() == Some(name) {
-            self.screen_stack.pop_mode(name);
-            self.current_mode = None;
+            std::mem::take(&mut self.screen_stack).discard_all();
+            self.return_to_default_mode();
+            self.dispatch_screen_lifecycle_event(Event::ScreenResume);
+            self.pending_force_relayout = true;
             // Re-sync live notifications onto the resumed tree's ToastRack.
             self.mark_notifications_for_resync();
+            self.publish_signal(|s| &mut s.mode_change, DEFAULT_MODE.to_string());
+            self.publish_active_screen_change();
+        } else if let Some(stack) = self.mode_stacks.remove(name) {
+            stack.discard_all();
         }
         true
     }

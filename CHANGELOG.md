@@ -7,6 +7,79 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: `Markdown` posts table-of-contents updates
+
+- A standalone `Markdown` now posts `MarkdownTableOfContentsUpdated` (Python
+  `Markdown.TableOfContentsUpdated`) from the flush that applies its change:
+  on every `set_markup` (Python `update`), and on an `append` (or
+  `MarkdownStream` delivery) only when the heading list changes. Several
+  appends in one dispatch post at most one update. A `MarkdownViewer`
+  receives the update when its document is appended to.
+- The heading list is kept incrementally: an append re-scans only the
+  re-parsed tail, so streaming stays linear in the tail size.
+- **`Markdown::table_of_contents()`** returns `(level, title, block_id)`
+  entries (Python `table_of_contents`).
+
+### Added: per-mode screen stacks, `push_screen_to_mode`, mode/screen signals
+
+Ports Python Textual 8.0.0 (PR #6362): `push_screen(mode=...)`, dismissing
+a non-active screen, `get_screen_stack`, `mode_change_signal` and
+`screen_change_signal`.
+
+- **Behavior change: every mode keeps its own screen stack** (Python
+  `App._screen_stacks`). `switch_mode` suspends and keeps the current mode's
+  stack and resumes the target's (creating it from the factory on the first
+  visit) instead of destroying the previous mode screen and rebuilding the
+  target. Screens pushed while in a mode stay with that mode. Popping a
+  mode's base screen returns to the default mode, as before; `remove_mode`
+  discards the mode's stack.
+- **`App::push_screen_to_mode(mode, screen) -> bool`** and
+  `push_screen_to_mode_with_callback` push onto a mode's stack; a
+  non-current mode shows the screen once the app switches to it. `false`
+  when the mode has no stack (Python `UnknownModeError`). `DEFAULT_MODE`
+  (`"_default"`) names the default mode.
+- **`App::push_screen_wait_to_mode(mode, screen)`** (worker form), with the
+  new `PushScreenWaitError::UnknownMode`.
+- **`App::dismiss_screen_on(ScreenRef, result) -> bool`** dismisses a screen
+  wherever it is stacked: below the active top or in an inactive mode, the
+  screen is removed and its callback gets the result. A screen handler's
+  `ctx.dismiss(..)` is now applied for any stacked screen, not only the
+  active top (it was silently ignored).
+- **`App::get_screen_stack(mode)`** and **`App::active_screen_info()`**
+  describe screens as `ScreenInfo { name, tree_id, mode }`. Cross-screen
+  addressing (`ScreenRef::Name` / `Tree`, deferred commands) now also reaches
+  screens in inactive modes.
+- **`App::mode_change_signal()`** (`Signal<String>`) publishes the new mode
+  on a mode change; **`App::screen_change_signal()`** (`Signal<ScreenInfo>`)
+  publishes the new top screen on `switch_mode`, `push_screen`,
+  `pop_screen`, `dismiss_screen` and `switch_screen` (once), including a push
+  to or dismiss in an inactive mode.
+
+### Added: App-level signals
+
+Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
+`app_resume_signal`.
+
+- **`App::theme_changed_signal()`** (`Signal<NamedTheme>`) publishes the new
+  theme when `set_theme_by_name` switches to a different theme, or when
+  `register_theme` replaces the active theme's definition (which regenerates
+  the live palette). Re-setting the active theme publishes nothing, as the
+  Python `theme` reactive does not fire.
+- **`App::app_suspend_signal()` / `App::app_resume_signal()`** (`Signal<()>`)
+  bracket `action_suspend_process`: suspend before the terminal is released,
+  resume after it is restored. Headless runs do not suspend and publish
+  neither.
+- **`Signal::subscribe_widget`** adds Python's default (non-immediate)
+  subscription: the handler runs against the subscriber widget with a fresh
+  `WidgetCtx`, delivered through a deferred `UpdateWidget` command, never
+  under a live tree borrow. `Signal::subscribe` keeps the synchronous `fn`
+  form (`immediate=True`).
+- **`WidgetCtx::subscribe_app_signal(App::theme_changed_signal, handler)`** and
+  `unsubscribe_app_signal` subscribe a widget from a handler (typically
+  `on_mount`) through a new deferred `WithApp` widget command. A widget's
+  subscriptions are dropped when it unmounts and pruned at publish time when
+  its screen is gone.
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and
