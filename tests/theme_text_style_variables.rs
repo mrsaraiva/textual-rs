@@ -24,6 +24,9 @@ impl Drop for RestoreDefaultTheme {
     }
 }
 
+/// `(bold, reverse, underline)` of a parsed rule.
+type Flags = (Option<bool>, Option<bool>, Option<bool>);
+
 const DECLS: [&str; 5] = [
     "text-style: $button-focus-text-style;",
     "text-style: $input-cursor-text-style;",
@@ -35,7 +38,7 @@ const DECLS: [&str; 5] = [
 /// `(bold, reverse, underline)` of each `DECLS` entry parsed under `theme`
 /// (a declaration that sets nothing yields no rule, hence all `None`), plus
 /// the debug form of the parsed `link-style-hover: $link-style-hover`.
-fn parse_with_theme(theme: &str) -> (Vec<(Option<bool>, Option<bool>, Option<bool>)>, String) {
+fn parse_with_theme(theme: &str) -> (Vec<Flags>, String) {
     assert!(textual::theme::set_active_theme(theme));
     let flags = DECLS
         .iter()
