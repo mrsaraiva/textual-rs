@@ -137,21 +137,36 @@ fn stylesheet_parser_handles_unterminated_comment() {
 
 #[test]
 fn parse_color_like_supports_transparent_and_ansi_names() {
-    use textual::style::parse_color_like;
+    use textual::style::{AnsiColor, parse_color_like};
 
     assert_eq!(
         parse_color_like("transparent"),
         Some(Color::rgba(0, 0, 0, 0))
     );
+    // `ansi_*` names keep their RGBA and carry an ANSI tag (Python
+    // `Color.ansi`), so they compare unequal to the plain RGB color.
     assert_eq!(
         parse_color_like("ansi_default"),
-        Some(Color::rgba(0, 0, 0, 0))
+        Some(Color {
+            ansi: Some(AnsiColor::Default),
+            ..Color::rgba(0, 0, 0, 0)
+        })
     );
-    assert_eq!(parse_color_like("ansi_black"), Some(Color::rgb(0, 0, 0)));
+    assert_eq!(
+        parse_color_like("ansi_black"),
+        Some(Color {
+            ansi: Some(AnsiColor::Standard(0)),
+            ..Color::rgb(0, 0, 0)
+        })
+    );
     assert_eq!(
         parse_color_like("ansi_bright_white"),
-        Some(Color::rgb(255, 255, 255))
+        Some(Color {
+            ansi: Some(AnsiColor::Standard(15)),
+            ..Color::rgb(255, 255, 255)
+        })
     );
+    assert_ne!(parse_color_like("ansi_black"), Some(Color::rgb(0, 0, 0)));
 }
 
 #[test]
