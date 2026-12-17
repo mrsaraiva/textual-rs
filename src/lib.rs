@@ -101,7 +101,7 @@ pub mod prelude {
     // that drives trees directly imports them via `textual::runtime::{...}`.
     pub use crate::runtime::{
         App, BindingClash, BindingSource, CallFromThreadError, DomQuery, DomQueryMut,
-        PushScreenWaitError, ScreenRef, TimerHandle, TimerTick, WidgetQuery,
+        PushScreenWaitError, ScreenInfo, ScreenRef, TimerHandle, TimerTick, WidgetQuery,
     };
     pub use crate::screen::{
         Screen, ScreenMessageCtx, ScreenResult, ScreenResultCallback, ScreenStack,

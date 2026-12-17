@@ -442,7 +442,7 @@ impl ScreenStack {
     /// - Parses the screen's CSS (if any).
     /// - Calls `on_mount` on the new screen.
     pub fn push(&mut self, screen: Box<dyn Screen>) {
-        self.push_inner(screen, None, None);
+        self.push_inner(screen, None, None, true);
     }
 
     /// Push a screen onto the stack with a result callback.
@@ -450,7 +450,7 @@ impl ScreenStack {
     /// The callback is invoked with the `ScreenResult` when the screen is
     /// popped (either via `pop()` or via `dismiss()`).
     pub fn push_with_callback(&mut self, screen: Box<dyn Screen>, callback: ScreenResultCallback) {
-        self.push_inner(screen, Some(callback), None);
+        self.push_inner(screen, Some(callback), None, true);
     }
 
     /// Push a mode screen onto the stack.
@@ -458,7 +458,121 @@ impl ScreenStack {
     /// The mode name is stored in the entry so that `pop_mode()` can identify
     /// and remove the correct screen even if transient screens are on top.
     pub fn push_mode(&mut self, screen: Box<dyn Screen>, mode_name: String) {
-        self.push_inner(screen, None, Some(mode_name));
+        self.push_inner(screen, None, Some(mode_name), true);
+    }
+
+    /// Push a screen onto a stack that is not the active one (an inactive
+    /// mode's stack, Python `push_screen(screen, mode=...)`). The stack's top
+    /// was already suspended when its mode was left, so it is not suspended
+    /// again; the new screen is mounted and stays suspended until its mode is
+    /// switched to.
+    pub(crate) fn push_inactive(
+        &mut self,
+        screen: Box<dyn Screen>,
+        callback: Option<ScreenResultCallback>,
+    ) {
+        self.push_inner(screen, callback, None, false);
+    }
+
+    /// Call `on_suspend` on the top screen (its stack is being parked because
+    /// its mode was switched away from).
+    pub(crate) fn suspend_top(&mut self) {
+        if let Some(top) = self.screens.last_mut() {
+            top.with_screen(|s| s.on_suspend());
+        }
+    }
+
+    /// Call `on_resume` on the top screen (its stack became active again).
+    pub(crate) fn resume_top(&mut self) {
+        if let Some(top) = self.screens.last_mut() {
+            top.with_screen(|s| s.on_resume());
+        }
+    }
+
+    /// Stack index of the entry whose tree has this `WidgetTree::tree_id()`.
+    pub(crate) fn position_by_tree_id(&self, tree_id: u64) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|e| e.widget_tree.tree_id() == tree_id)
+    }
+
+    /// Whether the entry at `index` is a mode's base screen (pushed by
+    /// `switch_mode`).
+    pub(crate) fn is_mode_base(&self, index: usize) -> bool {
+        self.screens
+            .get(index)
+            .is_some_and(|e| e.mode_name.is_some())
+    }
+
+    /// Remove the entry at `index` without touching the other screens'
+    /// lifecycle: calls its `on_unmount` and invokes its result callback (if
+    /// any) with `result`. Used to dismiss a screen that is not the active top
+    /// (a screen below the top, or in an inactive mode's stack). Returns
+    /// `false` if there is no such entry.
+    pub(crate) fn remove_at(&mut self, index: usize, result: ScreenResult) -> bool {
+        if index >= self.screens.len() {
+            return false;
+        }
+        let entry = self.screens.remove(index);
+        entry.with_screen(|s| s.on_unmount());
+        if let Some(callback) = entry.result_callback {
+            callback(result);
+        }
+        true
+    }
+
+    /// Take the first dismissal staged by any screen's handler
+    /// (`ctx.dismiss(..)`), scanning from the top. Returns the screen's tree id
+    /// and the staged result.
+    pub(crate) fn take_staged_dismissal(&self) -> Option<(u64, ScreenResult)> {
+        self.screens.iter().rev().find_map(|entry| {
+            entry
+                .take_pending_dismissal()
+                .map(|result| (entry.widget_tree.tree_id(), result))
+        })
+    }
+
+    /// Unmount every screen, top first, without invoking result callbacks
+    /// (Python `remove_mode` removes the mode's screens without dismissing
+    /// them; a pending `push_screen_wait` sees its channel close).
+    pub(crate) fn discard_all(mut self) {
+        while let Some(entry) = self.screens.pop() {
+            entry.with_screen(|s| s.on_unmount());
+        }
+    }
+
+    /// `WidgetTree::tree_id()` of the top screen's tree.
+    pub(crate) fn top_tree_id(&self) -> Option<u64> {
+        self.top().map(|e| e.widget_tree.tree_id())
+    }
+
+    /// `(Screen::name(), tree_id)` of every screen, bottom first.
+    pub(crate) fn screen_names_and_trees(&self) -> Vec<(String, u64)> {
+        self.screens
+            .iter()
+            .map(|e| {
+                (
+                    e.with_screen(|s| s.name().to_string()).unwrap_or_default(),
+                    e.widget_tree.tree_id(),
+                )
+            })
+            .collect()
+    }
+
+    /// Find a screen tree by its `WidgetTree::tree_id()`.
+    pub(crate) fn tree_by_id(&self, tree_id: u64) -> Option<&WidgetTree> {
+        self.screens
+            .iter()
+            .map(|e| &e.widget_tree)
+            .find(|tree| tree.tree_id() == tree_id)
+    }
+
+    /// Mutable variant of [`Self::tree_by_id`].
+    pub(crate) fn tree_by_id_mut(&mut self, tree_id: u64) -> Option<&mut WidgetTree> {
+        self.screens
+            .iter_mut()
+            .map(|e| &mut e.widget_tree)
+            .find(|tree| tree.tree_id() == tree_id)
     }
 
     /// Pop the screen associated with the given mode name.
@@ -529,9 +643,10 @@ impl ScreenStack {
         screen: Box<dyn Screen>,
         callback: Option<ScreenResultCallback>,
         mode_name: Option<String>,
+        suspend_top: bool,
     ) {
         // Suspend the currently active screen.
-        if let Some(top) = self.screens.last_mut() {
+        if suspend_top && let Some(top) = self.screens.last_mut() {
             top.with_screen(|s| s.on_suspend());
         }
 
@@ -707,8 +822,10 @@ impl ScreenStack {
     /// Take any pending dismissal staged by the active screen's handler.
     ///
     /// Returns the [`ScreenResult`] a handler set via `ctx.dismiss(..)` since the
-    /// last drain, or `None`. The runtime uses this to pop the active screen and
-    /// deliver the result to its callback on the next loop pass.
+    /// last drain, or `None`. The runtime drains every screen's staged
+    /// dismissal with [`Self::take_staged_dismissal`]; this top-only form is
+    /// kept for the stack-level tests.
+    #[cfg(test)]
     pub(crate) fn take_active_dismissal(&self) -> Option<ScreenResult> {
         self.top().and_then(|e| e.take_pending_dismissal())
     }

@@ -7,6 +7,41 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: per-mode screen stacks, `push_screen_to_mode`, mode/screen signals
+
+Ports Python Textual 8.0.0 (PR #6362): `push_screen(mode=...)`, dismissing
+a non-active screen, `get_screen_stack`, `mode_change_signal` and
+`screen_change_signal`.
+
+- **Behavior change: every mode keeps its own screen stack** (Python
+  `App._screen_stacks`). `switch_mode` suspends and keeps the current mode's
+  stack and resumes the target's (creating it from the factory on the first
+  visit) instead of destroying the previous mode screen and rebuilding the
+  target. Screens pushed while in a mode stay with that mode. Popping a
+  mode's base screen returns to the default mode, as before; `remove_mode`
+  discards the mode's stack.
+- **`App::push_screen_to_mode(mode, screen) -> bool`** and
+  `push_screen_to_mode_with_callback` push onto a mode's stack; a
+  non-current mode shows the screen once the app switches to it. `false`
+  when the mode has no stack (Python `UnknownModeError`). `DEFAULT_MODE`
+  (`"_default"`) names the default mode.
+- **`App::push_screen_wait_to_mode(mode, screen)`** (worker form), with the
+  new `PushScreenWaitError::UnknownMode`.
+- **`App::dismiss_screen_on(ScreenRef, result) -> bool`** dismisses a screen
+  wherever it is stacked: below the active top or in an inactive mode, the
+  screen is removed and its callback gets the result. A screen handler's
+  `ctx.dismiss(..)` is now applied for any stacked screen, not only the
+  active top (it was silently ignored).
+- **`App::get_screen_stack(mode)`** and **`App::active_screen_info()`**
+  describe screens as `ScreenInfo { name, tree_id, mode }`. Cross-screen
+  addressing (`ScreenRef::Name` / `Tree`, deferred commands) now also reaches
+  screens in inactive modes.
+- **`App::mode_change_signal()`** (`Signal<String>`) publishes the new mode
+  on a mode change; **`App::screen_change_signal()`** (`Signal<ScreenInfo>`)
+  publishes the new top screen on `switch_mode`, `push_screen`,
+  `pop_screen`, `dismiss_screen` and `switch_screen` (once), including a push
+  to or dismiss in an inactive mode.
+
 ### Added: App-level signals
 
 Ports Python Textual's `App.theme_changed_signal`, `app_suspend_signal` and
