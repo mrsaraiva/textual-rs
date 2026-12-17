@@ -804,51 +804,28 @@ impl InlineTextDoc {
         None
     }
 
+    /// Char index (into `plain`) of the character drawn at content-local cell
+    /// `(x, y)`, or `None` for cells with no character. Uses the same rich
+    /// `Text` word wrap as the render (`rich_text_line_sources`), so link
+    /// hit-testing and text selection agree with what is on screen.
     fn char_index_at_coords(&self, x: usize, y: usize, width: usize) -> Option<usize> {
-        let mut row = 0usize;
-        let mut col = 0usize;
-        let mut idx = 0usize;
-        let mut row_has_content = false;
-
-        for ch in self.plain.chars() {
-            if ch == '\n' {
-                if row == y {
-                    return None;
-                }
-                row = row.saturating_add(1);
-                col = 0;
-                idx = idx.saturating_add(1);
-                row_has_content = false;
-                continue;
-            }
-
+        let sources = crate::content::rich_text_line_sources(&self.plain, width);
+        let source = sources.get(y)?;
+        let line_start: usize = self
+            .plain
+            .split('\n')
+            .take(source.row)
+            .map(|line| line.len() + 1)
+            .sum();
+        let line = &self.plain[line_start..];
+        let mut cells = 0usize;
+        for (offset, ch) in line[source.start..source.end].char_indices() {
             let cell_width = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
-            if col + cell_width > width {
-                row = row.saturating_add(1);
-                col = 0;
-                row_has_content = false;
+            if x >= cells && x < cells + cell_width {
+                let byte = line_start + source.start + offset;
+                return Some(self.plain[..byte].chars().count());
             }
-            if row > y {
-                return None;
-            }
-            if row == y {
-                row_has_content = true;
-                if x >= col && x < col + cell_width {
-                    return Some(idx);
-                }
-            }
-
-            col += cell_width;
-            idx = idx.saturating_add(1);
-            if col >= width {
-                row = row.saturating_add(1);
-                col = 0;
-                row_has_content = false;
-            }
-        }
-
-        if row == y && row_has_content {
-            return None;
+            cells += cell_width;
         }
         None
     }
@@ -3089,6 +3066,37 @@ I must not fear. Fear is the mind-killer. Fear is the little-death that brings t
         assert!(
             found,
             "expected markdown links to carry @click action metadata"
+        );
+    }
+
+    /// Link hit-testing uses the render's word wrap: at width 10 the rich
+    /// render draws "hello " / "wonderful " / "link", so the link is on row 2
+    /// (a character fold would have put it at the end of row 1).
+    #[test]
+    fn markdown_link_hit_test_follows_the_rendered_word_wrap() {
+        let doc = super::InlineTextDoc::parse("hello wonderful [link](./x.md)");
+        let console = Console::new();
+        let mut options = console.options().clone();
+        options.size = (10, 3);
+        options.max_width = 10;
+        // The paragraph renders its plain text through `rich_rs::Text`.
+        let rendered = rich_rs::Renderable::render(
+            &rich_rs::Text::plain(doc.plain.clone()),
+            &console,
+            &options,
+        );
+        let rows: Vec<String> = rich_rs::Segment::split_lines(rendered)
+            .iter()
+            .map(|line| line.iter().map(|seg| seg.text.as_ref()).collect())
+            .collect();
+        assert_eq!(rows[2].trim_end(), "link");
+        assert_eq!(doc.link_at_coords(0, 2, 10), Some("./x.md"));
+        assert_eq!(doc.link_at_coords(3, 2, 10), Some("./x.md"));
+        assert_eq!(doc.link_at_coords(4, 2, 10), None, "past the link text");
+        assert_eq!(
+            doc.link_at_coords(6, 1, 10),
+            None,
+            "\"wonderful\" is no link"
         );
     }
 

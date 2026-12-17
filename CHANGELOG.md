@@ -7,6 +7,15 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: Markdown link hit-testing over word-wrapped paragraphs
+
+Markdown paragraphs render through `rich_rs::Text`, which wraps at word
+boundaries, but the link hit-test folded the text at the character level. On
+a wrapped paragraph a click could miss a link or hit the wrong one. The
+hit-test now derives positions from the same wrap the render uses
+(`content::rich_text_line_sources`), which also serves Markdown text
+selection.
+
 ### Fixed: text selection in widgets with `content-align`
 
 A drag over a widget whose content is moved by `content-align` (for example
