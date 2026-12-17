@@ -7,6 +7,14 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Fixed: `App::set_theme_by_name` repaints on its own
+
+- A theme switch now forces a full restyle, relayout and repaint, like
+  Python's `App.theme` watcher (`_invalidate_css` + `refresh_css`). Before,
+  a switch between two truecolor themes made outside an event handler (for
+  example from a `Pilot` test or a timer) re-parsed the CSS but left the
+  previous frame on screen until something else requested a repaint.
+
 ### Added: `NO_COLOR` support (Python `App.no_color`)
 
 - Setting `NO_COLOR` (any value) now enables the `:nocolor` pseudo-class and
