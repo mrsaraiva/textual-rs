@@ -7,6 +7,15 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `TextSelected` message (Python 6.11.0, PR #6290)
+
+The screen posts `crate::message::TextSelected` on the message bus after a
+mouse release. It bubbles from the screen root to the app, where
+`TextualApp::on_text_selected` (new typed hook) and `on_message` receive it.
+Read the selection with `App::get_selected_text()`. As in Python it is posted
+on every release, so a plain click (which clears the selection) posts it with
+an empty selection.
+
 ### Added: auto-scroll while drag-selecting (Python 8.2.0, PR #6440)
 
 While a text-selection drag rests in the top or bottom band of a vertically

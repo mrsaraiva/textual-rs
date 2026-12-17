@@ -3732,6 +3732,20 @@ impl App {
                                 if outcome.stop_requested || msg_outcome.stop_requested {
                                     break 'event_loop;
                                 }
+                                // Python `events.TextSelected`, posted by the
+                                // screen after the release.
+                                if let Some(selected) = self.text_selected_message() {
+                                    let mut selected_outcome = self
+                                        .dispatch_message_queue_with_runtime(root, vec![selected]);
+                                    self.absorb_outcome(
+                                        &mut selected_outcome,
+                                        &mut pending_invalidation,
+                                        InvalidationScope::Global,
+                                    );
+                                    if selected_outcome.stop_requested {
+                                        break 'event_loop;
+                                    }
+                                }
                             }
                             MouseEventKind::ScrollUp
                             | MouseEventKind::ScrollDown
@@ -5341,6 +5355,13 @@ impl App {
         let mut msg_outcome =
             self.dispatch_message_queue_with_runtime(root, outcome.messages);
         self.absorb_outcome(&mut msg_outcome, pending, InvalidationScope::Global);
+
+        // Python `events.TextSelected`, as in the live loop.
+        if let Some(selected) = self.text_selected_message() {
+            let mut selected_outcome =
+                self.dispatch_message_queue_with_runtime(root, vec![selected]);
+            self.absorb_outcome(&mut selected_outcome, pending, InvalidationScope::Global);
+        }
     }
 
     /// Inject a mouse move to absolute screen `(x, y)` through the same cascade

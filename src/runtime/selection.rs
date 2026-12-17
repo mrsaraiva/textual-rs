@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use crate::message::{MessageEvent, ScrollbarAxis, ScrollbarScrollTo};
+use crate::message::{MessageEvent, ScrollbarAxis, ScrollbarScrollTo, TextSelected};
 use crate::node_id::NodeId;
 use crate::selection::{Selection, anchor_key};
 use crate::widget_tree::WidgetTree;
@@ -1007,6 +1007,14 @@ impl App {
             }
             None => self.stop_auto_scroll(),
         }
+    }
+
+    /// Python `Screen._forward_event` posts `events.TextSelected()` from the
+    /// screen on every mouse release. Returns that message, sent from the
+    /// active screen root so it bubbles to the app.
+    pub(super) fn text_selected_message(&self) -> Option<MessageEvent> {
+        let screen = self.active_widget_tree()?.root()?;
+        Some(MessageEvent::new(screen, TextSelected))
     }
 
     /// Python `Screen._selecting` setter + `_watch__selecting`: auto-scroll

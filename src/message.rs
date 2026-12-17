@@ -55,6 +55,17 @@ crate::impl_message!(ClearRequested);
 pub struct HeaderIconPressed;
 crate::impl_message!(HeaderIconPressed);
 
+/// Posted by the screen when a mouse press/drag/release over selectable text
+/// finishes (Python `events.TextSelected`, 6.11.0). It bubbles from the
+/// screen to the app. Read the selection with `App::get_selected_text()`.
+///
+/// As in Python, it is posted on every mouse release, so the selection may
+/// be empty (a click clears it). `Input` and `TextArea` manage their own
+/// selection and do not post it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSelected;
+crate::impl_message!(TextSelected);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HelpPanelFocusedHelpCleared;
 crate::impl_message!(HelpPanelFocusedHelpCleared);

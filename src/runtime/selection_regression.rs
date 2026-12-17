@@ -548,3 +548,85 @@ fn top_band_without_room_does_not_auto_scroll() {
     })
     .unwrap();
 }
+
+/// Counts `TextSelected` deliveries through the typed hook and the generic
+/// message hook, and records the selection seen when it arrives.
+struct TextSelectedApp {
+    hook_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    message_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl TextualApp for TextSelectedApp {
+    fn compose(&mut self) -> AppRoot {
+        AppRoot::new()
+            .with_child(SelText::new("Hello world").id("first"))
+            .with_child(SelText::new("Second line").id("second"))
+    }
+
+    fn configure(&mut self, app: &mut App) -> crate::Result<()> {
+        app.load_stylesheet("Screen { layout: vertical; } SelText { height: auto; }");
+        Ok(())
+    }
+
+    fn on_text_selected(&mut self, _ctx: &mut crate::event::WidgetCtx) {
+        self.hook_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn on_message_with_app(
+        &mut self,
+        app: &mut App,
+        message: &crate::message::MessageEvent,
+        _ctx: &mut crate::event::WidgetCtx,
+    ) {
+        if message.is::<crate::message::TextSelected>() {
+            self.message_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.seen
+                .lock()
+                .unwrap()
+                .push(app.get_selected_text().unwrap_or_default());
+        }
+    }
+}
+
+/// Python `events.TextSelected` (6.11.0): posted by the screen once per
+/// release, after the selection is final, and delivered to the app.
+#[test]
+fn text_selected_fires_once_per_completed_selection() {
+    use std::sync::atomic::Ordering;
+    let hook_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let message_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = TextSelectedApp {
+        hook_count: hook_count.clone(),
+        message_count: message_count.clone(),
+        seen: seen.clone(),
+    };
+    crate::run_test_sized(app, 20, 6, |pilot| {
+        pilot.mouse_down(0, 0)?;
+        pilot.move_to(3, 1)?;
+        pilot.move_to(6, 1)?;
+        assert_eq!(
+            message_count.load(Ordering::SeqCst),
+            0,
+            "not while dragging"
+        );
+        pilot.mouse_up(6, 1)?;
+        assert_eq!(hook_count.load(Ordering::SeqCst), 1);
+        assert_eq!(message_count.load(Ordering::SeqCst), 1);
+
+        // Python posts it on every release, so a click (which clears the
+        // selection) posts it again with an empty selection.
+        pilot.click_at(2, 0)?;
+        assert_eq!(hook_count.load(Ordering::SeqCst), 2);
+        assert_eq!(message_count.load(Ordering::SeqCst), 2);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["Hello world\nSecond".to_string(), String::new()]
+    );
+}
