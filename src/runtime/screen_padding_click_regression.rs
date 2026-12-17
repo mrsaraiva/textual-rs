@@ -10,7 +10,8 @@
 //! selection container.
 //!
 //! Rust clamps content-local coordinates the same way
-//! (`tree_content_local_coords`) and its selection is per widget (no parent
+//! (`tree_content_local_coords`, `App::widget_and_offset_at`) and its select
+//! state uses the root itself as the container for a root hit (no parent
 //! lookup), so there was no panic to fix. These tests pin that contract: a
 //! press in the padding resolves to the `Screen` node with clamped local
 //! coordinates, routes through mouse down/up/click and the selection entry
@@ -100,14 +101,12 @@ fn clicking_and_selecting_in_screen_padding_does_not_panic() {
             "a press on the (non-focusable) screen padding must not move focus"
         );
 
-        // The live loop starts a text selection on a left press; drive the
-        // same entry points at the padding hit (the headless click does not).
+        // A press in the padding starts a screen selection (the Screen is a
+        // container); dragging over the non-selectable text selects nothing.
+        pilot.mouse_down(0, 1)?;
+        pilot.move_to(6, 1)?;
+        pilot.mouse_up(6, 1)?;
         let app = pilot.app_mut();
-        let screen = app.query_one("Screen").unwrap();
-        let (x, y) = app.content_local_coords_auto(screen, 0, 1);
-        let _ = app.begin_selection_drag(screen, x, y);
-        let _ = app.update_selection_drag(screen, 6, 1);
-        app.end_selection_drag();
         assert_eq!(
             app.action_copy_selected_text(),
             None,

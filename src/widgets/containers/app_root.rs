@@ -17,7 +17,7 @@ use crate::node_id::NodeId;
 use crate::style::parse_color_like;
 use crate::widgets::{NodeSeed, ScrollBar, ScrollBarCorner, Widget, scrollbar_max_offset};
 
-#[widget(Interactive, Layout, Scrollable, StyleIdentity)]
+#[widget(Interactive, Layout, Scrollable, Selectable, StyleIdentity)]
 pub struct AppRoot {
     children: Vec<Box<dyn Widget>>,
     children_extracted: bool,
@@ -431,6 +431,16 @@ impl crate::widgets::Layout for AppRoot {
 
     fn content_width(&self) -> Option<usize> {
         None
+    }
+}
+
+/// Containers allow selection (Python `Widget.ALLOW_SELECT` defaults to
+/// `True`): a press on a container's empty space starts a screen selection
+/// that picks up the selectable widgets it is dragged over. A container has
+/// no content offsets of its own (`selection_at` stays `None`).
+impl crate::widgets::Selectable for AppRoot {
+    fn allow_select(&self) -> bool {
+        true
     }
 }
 

@@ -7,6 +7,31 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Changed: screen-level text selection model (Python 8.2.0, 8.2.6)
+
+Ports Python Textual's screen selection (`SelectState`, `Selection`,
+`_walk_selected_widgets`, `Compositor.get_widget_and_offset_at`) into a new
+runtime module, replacing the single "selection owner" drag.
+
+- A drag can now span several selectable widgets. Each one between the start
+  and end in document order is asked to select its slice through the
+  `Selectable` hooks, and `App::get_selected_text()` joins them (Python
+  `Screen.get_selected_text`). `App::clear_selection()` clears it.
+- **Selecting over containers:** `Container`, `ScrollView` and the app root
+  now allow selection (Python `ALLOW_SELECT`). A drag that starts or ends on
+  container padding, or in a scrollable container's gap rows, resolves to the
+  nearest selectable content, and dragging into or out of a scrolled
+  container picks up the rows scrolled out of view.
+- **Selecting outside the text:** a pointer past the end of a line selects to
+  the end of that line, and a pointer below the last line selects to the end
+  of the text (`crate::selection::anchor_in_text`).
+- New public `crate::selection::Selection` (Python `textual.selection`) with
+  `extract` and `get_span`.
+- A release on the press cell clears the selection unless the widget is a
+  `-textual-system` widget, as in Python.
+- `Pilot::mouse_down` / `Pilot::mouse_up` mirror Python's pilot (move to the
+  cell, then press or release).
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and

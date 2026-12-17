@@ -27,7 +27,7 @@ fn clamp_offset_f32(offset: f32, content_len: usize, viewport_len: usize) -> f32
     offset.clamp(0.0, max)
 }
 
-#[widget(Interactive, Layout, Scrollable, StyleIdentity)]
+#[widget(Interactive, Layout, Scrollable, Selectable, StyleIdentity)]
 pub struct Container {
     children: Vec<Box<dyn Widget>>,
     children_extracted: bool,
@@ -380,6 +380,16 @@ impl crate::widgets::Layout for Container {
         } else {
             None
         }
+    }
+}
+
+/// Containers allow selection (Python `Widget.ALLOW_SELECT` defaults to
+/// `True`): a press on a container's empty space starts a screen selection
+/// that picks up the selectable widgets it is dragged over. A container has
+/// no content offsets of its own (`selection_at` stays `None`).
+impl crate::widgets::Selectable for Container {
+    fn allow_select(&self) -> bool {
+        true
     }
 }
 

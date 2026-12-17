@@ -23,12 +23,15 @@ mod overlay_focus_regression;
 mod pointer_focus_regression;
 #[cfg(test)]
 mod screen_padding_click_regression;
+#[cfg(test)]
+mod selection_regression;
 mod widget_ctx;
 mod helpers;
 mod layers;
 pub mod pilot;
 mod render;
 mod routing;
+mod selection;
 mod tasks;
 mod timers;
 mod types;
@@ -67,7 +70,7 @@ use crate::style::{Theme, Visibility};
 use crate::widget_tree::{QueryError, WidgetTree};
 use crate::widgets::{
     BindingDecl, HelpPanel, SYSTEM_TOAST_RACK_ID, SYSTEM_TOOLTIP_STYLE_ID, ToastSeverity, Tooltip,
-    Widget, WidgetSelectionAnchor, WidgetStyles,
+    Widget, WidgetStyles,
 };
 use crate::{Error, Result};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -722,10 +725,9 @@ pub struct App {
     /// the event loop to re-sync the docked `ToastRack` node from the store.
     notifications_dirty: bool,
     clipboard: Option<String>,
-    active_selection_owner: Option<NodeId>,
-    selection_anchor_start: Option<WidgetSelectionAnchor>,
-    selection_anchor_end: Option<WidgetSelectionAnchor>,
-    selection_drag_active: bool,
+    /// Screen-level text selection (Python `Screen.selections` and select
+    /// state); see `runtime/selection.rs`.
+    screen_selection: selection::ScreenSelection,
     selection_click_state: Option<SelectionClickState>,
     async_tasks: AsyncTaskRuntime,
     timers: TimerRuntime,
@@ -970,10 +972,7 @@ impl App {
             notification_id_counter: 0,
             notifications_dirty: false,
             clipboard: None,
-            active_selection_owner: None,
-            selection_anchor_start: None,
-            selection_anchor_end: None,
-            selection_drag_active: false,
+            screen_selection: selection::ScreenSelection::default(),
             selection_click_state: None,
             async_tasks: AsyncTaskRuntime::default(),
             timers: TimerRuntime::default(),
@@ -2206,7 +2205,6 @@ impl App {
     }
 
     pub fn action_copy_selected_text(&mut self) -> Option<String> {
-        self.validate_active_selection_owner();
         self.selected_text()
     }
 
@@ -2220,12 +2218,13 @@ impl App {
     }
 
     pub(super) fn selected_text(&mut self) -> Option<String> {
-        if let Some(owner) = self.active_selection_owner {
-            let selected = self.with_widget_mut(owner, |widget| widget.get_selection())?;
-            let selected = selected?;
-            if !selected.trim().is_empty() {
-                return Some(selected);
-            }
+        // Screen-level selection first (Python `Screen.get_selected_text`),
+        // then the focused widget's own selection (Input / TextArea keep
+        // their selection internally).
+        if let Some(selected) = self.get_selected_text()
+            && !selected.trim().is_empty()
+        {
+            return Some(selected);
         }
 
         let focused = self.active_widget_tree().and_then(focused_node_id_tree)?;
@@ -2236,89 +2235,6 @@ impl App {
             None
         } else {
             Some(selected)
-        }
-    }
-
-    pub(super) fn clear_active_selection(&mut self) -> bool {
-        self.selection_drag_active = false;
-        self.selection_anchor_start = None;
-        self.selection_anchor_end = None;
-        let Some(owner) = self.active_selection_owner.take() else {
-            return false;
-        };
-        self.with_widget_mut(owner, |widget| widget.clear_selection())
-            .unwrap_or(false)
-    }
-
-    pub(super) fn begin_selection_drag(&mut self, target: NodeId, x: u16, y: u16) -> Option<bool> {
-        let anchor = self.with_widget_mut(target, |widget| {
-            if !widget.allow_select() {
-                return None;
-            }
-            widget.selection_at(x, y)
-        })??;
-
-        let _ = self.clear_active_selection();
-        self.active_selection_owner = Some(target);
-        self.selection_drag_active = true;
-        self.selection_anchor_start = Some(anchor);
-        self.selection_anchor_end = Some(anchor);
-
-        self.with_widget_mut(target, |widget| {
-            let changed = widget.update_selection(anchor, anchor);
-            if changed {
-                let mut selection_ctx = EventCtx::default();
-                selection_ctx.set_node_id(target);
-                let mut __wctx = crate::event::WidgetCtx::__from_dispatch(target, &mut selection_ctx);
-                widget.selection_updated(&mut __wctx);
-                __wctx.__enqueue_reactive_if_dirty();
-            }
-            changed
-        })
-    }
-
-    pub(super) fn update_selection_drag(&mut self, target: NodeId, x: u16, y: u16) -> Option<bool> {
-        let owner = self.active_selection_owner?;
-        if owner != target || !self.selection_drag_active {
-            return None;
-        }
-        let from = self.selection_anchor_start?;
-        let anchor = self
-            .with_widget_mut(target, |widget| widget.selection_at(x, y))
-            .flatten()?;
-        self.selection_anchor_end = Some(anchor);
-        self.with_widget_mut(target, |widget| {
-            let changed = widget.update_selection(from, anchor);
-            if changed {
-                let mut selection_ctx = EventCtx::default();
-                selection_ctx.set_node_id(target);
-                let mut __wctx = crate::event::WidgetCtx::__from_dispatch(target, &mut selection_ctx);
-                widget.selection_updated(&mut __wctx);
-                __wctx.__enqueue_reactive_if_dirty();
-            }
-            changed
-        })
-    }
-
-    pub(super) fn end_selection_drag(&mut self) {
-        self.selection_drag_active = false;
-    }
-
-    pub(super) fn validate_active_selection_owner(&mut self) {
-        let Some(owner) = self.active_selection_owner else {
-            return;
-        };
-        let still_valid = self
-            .active_widget_tree()
-            .and_then(|tree| tree.get(owner))
-            .is_some_and(|node| {
-                node.display && node.visibility == Visibility::Visible && node.widget.allow_select()
-            });
-        if !still_valid {
-            self.active_selection_owner = None;
-            self.selection_anchor_start = None;
-            self.selection_anchor_end = None;
-            self.selection_drag_active = false;
         }
     }
 
@@ -2356,47 +2272,6 @@ impl App {
 
     pub(super) fn clear_selection_click_streak(&mut self) {
         self.selection_click_state = None;
-    }
-
-    pub(super) fn select_word_at(&mut self, target: NodeId, x: u16, y: u16) -> Option<bool> {
-        let (from, to) =
-            self.with_widget_mut(target, |widget| widget.selection_word_range_at(x, y))??;
-        let _ = self.clear_active_selection();
-        self.active_selection_owner = Some(target);
-        self.selection_anchor_start = Some(from);
-        self.selection_anchor_end = Some(to);
-        self.selection_drag_active = false;
-        self.with_widget_mut(target, |widget| {
-            let changed = widget.update_selection(from, to);
-            if changed {
-                let mut selection_ctx = EventCtx::default();
-                selection_ctx.set_node_id(target);
-                let mut __wctx = crate::event::WidgetCtx::__from_dispatch(target, &mut selection_ctx);
-                widget.selection_updated(&mut __wctx);
-                __wctx.__enqueue_reactive_if_dirty();
-            }
-            changed
-        })
-    }
-
-    pub(super) fn select_all_at_target(&mut self, target: NodeId) -> Option<bool> {
-        let (from, to) = self.with_widget_mut(target, |widget| widget.selection_all_range())??;
-        let _ = self.clear_active_selection();
-        self.active_selection_owner = Some(target);
-        self.selection_anchor_start = Some(from);
-        self.selection_anchor_end = Some(to);
-        self.selection_drag_active = false;
-        self.with_widget_mut(target, |widget| {
-            let changed = widget.update_selection(from, to);
-            if changed {
-                let mut selection_ctx = EventCtx::default();
-                selection_ctx.set_node_id(target);
-                let mut __wctx = crate::event::WidgetCtx::__from_dispatch(target, &mut selection_ctx);
-                widget.selection_updated(&mut __wctx);
-                __wctx.__enqueue_reactive_if_dirty();
-            }
-            changed
-        })
     }
 
     pub fn action_back(&mut self) -> bool {

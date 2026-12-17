@@ -104,6 +104,22 @@ impl<'a> Pilot<'a> {
         self.app.headless_inject_click(self.root, x, y)
     }
 
+    /// Press the left button at an absolute screen coordinate and keep it held,
+    /// then advance to idle. Mirrors `pilot.mouse_down(offset=(x, y))` (a move
+    /// to the cell followed by the press). Starts a text selection when the
+    /// press lands on a widget that allows selection; [`Pilot::move_to`] then
+    /// drags it and [`Pilot::mouse_up`] completes it.
+    pub fn mouse_down(&mut self, x: u16, y: u16) -> Result<()> {
+        self.app.headless_inject_mouse_down(self.root, x, y)
+    }
+
+    /// Release the button at an absolute screen coordinate, then advance to
+    /// idle. Mirrors `pilot.mouse_up(offset=(x, y))` (a move to the cell
+    /// followed by the release).
+    pub fn mouse_up(&mut self, x: u16, y: u16) -> Result<()> {
+        self.app.headless_inject_mouse_up(self.root, x, y)
+    }
+
     /// Move the mouse to the centre of the widget matched by `selector`,
     /// updating hover state (`:hover`, Enter/Leave, the system tooltip) and
     /// dispatching a `MouseMove` to it, then advance to idle. Mirrors

@@ -365,6 +365,22 @@ pub fn tree_content_local_coords(
     };
     // Tree rendering may shift descendants via scroll containers. Mirror that
     // translation here so pointer coordinates map to rendered positions.
+    let (render_shift_x, render_shift_y) = tree_render_shift(tree, target);
+
+    let origin_x = rect.x0 + render_shift_x;
+    let origin_y = rect.y0 + render_shift_y;
+    let local_x = i32::from(screen_x).saturating_sub(origin_x).max(0) as u16;
+    let local_y = i32::from(screen_y).saturating_sub(origin_y).max(0) as u16;
+    (local_x, local_y)
+}
+
+/// Screen-space translation the render walk applies to `target`: the sum of
+/// the (negated) scroll offsets of every ancestor scroll host whose scroll
+/// moves this node. Tree `layout_rect`s are virtual (scroll-independent), so
+/// `layout_rect + shift` is the node's on-screen position (which may be
+/// negative or past the viewport for scrolled-out content, as with Python's
+/// `Widget.region`).
+pub(crate) fn tree_render_shift(tree: &WidgetTree, target: NodeId) -> (i32, i32) {
     let mut render_shift_x: i32 = 0;
     let mut render_shift_y: i32 = 0;
     let root = tree.root();
@@ -383,12 +399,19 @@ pub fn tree_content_local_coords(
         render_shift_x -= ox as i32;
         render_shift_y -= oy as i32;
     }
+    (render_shift_x, render_shift_y)
+}
 
-    let origin_x = rect.x0 + render_shift_x;
-    let origin_y = rect.y0 + render_shift_y;
-    let local_x = i32::from(screen_x).saturating_sub(origin_x).max(0) as u16;
-    let local_y = i32::from(screen_y).saturating_sub(origin_y).max(0) as u16;
-    (local_x, local_y)
+/// Python `-textual-system` widgets (scrollbars, tooltips, toasts), plus Rust's
+/// dedicated scrollbar lanes and any `ScrollBar` / `ScrollBarCorner` node.
+/// These are not DOM children in Python (scrollbars) or are runtime chrome, so
+/// they never take part in text selection.
+pub(crate) fn node_is_system_widget(tree: &WidgetTree, node_id: NodeId) -> bool {
+    if tree.has_class(node_id, "-textual-system") || node_is_dedicated_scrollbar(tree, node_id) {
+        return true;
+    }
+    tree.get(node_id)
+        .is_some_and(|node| matches!(node.widget.style_type(), "ScrollBar" | "ScrollBarCorner"))
 }
 
 fn root_scroll_applies_to_subtree(tree: &WidgetTree, node_id: NodeId) -> bool {

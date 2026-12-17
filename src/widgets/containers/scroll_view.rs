@@ -29,7 +29,7 @@ pub(crate) const SCROLL_VIEW_VSCROLLBAR_ID: &str = "__scrollview_vscrollbar";
 pub(crate) const SCROLL_VIEW_HSCROLLBAR_ID: &str = "__scrollview_hscrollbar";
 pub(crate) const SCROLL_VIEW_SCROLLBAR_CORNER_ID: &str = "__scrollview_scrollbar_corner";
 
-#[widget(Focus, Interactive, Layout, Scrollable, StyleIdentity, Components)]
+#[widget(Focus, Interactive, Layout, Scrollable, Selectable, StyleIdentity, Components)]
 pub struct ScrollView {
     child: Box<dyn Widget>,
     child_extracted: bool,
@@ -1230,6 +1230,16 @@ impl crate::widgets::Layout for ScrollView {
 
     fn layout_height(&self) -> Option<usize> {
         self.height
+    }
+}
+
+/// Containers allow selection (Python `Widget.ALLOW_SELECT` defaults to
+/// `True`): a press on a container's empty space starts a screen selection
+/// that picks up the selectable widgets it is dragged over. A container has
+/// no content offsets of its own (`selection_at` stays `None`).
+impl crate::widgets::Selectable for ScrollView {
+    fn allow_select(&self) -> bool {
+        true
     }
 }
 

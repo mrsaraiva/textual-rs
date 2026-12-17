@@ -2999,6 +2999,23 @@ fn set_layout_rect(tree: &mut WidgetTree, node_id: NodeId, rect: crate::widget_t
     }
 }
 
+/// Virtual (scrollable) content size of a scroll host: the widget-reported
+/// metrics when it exposes them, otherwise the flow extent of its children
+/// (the same extent the layout pass uses to size the host's scrollbars).
+pub(crate) fn host_virtual_content_size(
+    tree: &WidgetTree,
+    node_id: NodeId,
+) -> Option<(usize, usize)> {
+    let node = tree.get(node_id)?;
+    if let Some(size) = node.widget.scroll_virtual_content_size() {
+        return Some(size);
+    }
+    let scrollbar_children = host_scrollbar_children(tree, node_id);
+    let (width, height, _) =
+        host_content_extent(tree, node_id, node.content_rect, scrollbar_children);
+    Some((width, height))
+}
+
 fn host_content_extent(
     tree: &WidgetTree,
     node_id: NodeId,
