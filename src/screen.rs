@@ -47,8 +47,29 @@ pub trait Screen: Send + Sync {
         crate::widgets::short_type_name::<Self>()
     }
 
-    /// The root widget for this screen. Called once when the screen is mounted.
-    fn compose(&self) -> Box<dyn Widget>;
+    /// A single body widget for this screen, mounted as the screen node's only
+    /// child. Called once when the screen is mounted, via the default
+    /// [`Screen::compose_children`].
+    ///
+    /// The body is an extra DOM level that Python does not have: a CSS rule
+    /// keyed on the screen type matches the screen node, not the body. To port
+    /// a Python `Screen.compose` faithfully (children directly under the
+    /// screen, so `MyScreen > Label` and a `layout: grid` on `MyScreen` see
+    /// them), override [`Screen::compose_children`] instead.
+    fn compose(&self) -> Box<dyn Widget> {
+        Box::new(EmptyScreenBody)
+    }
+
+    /// The screen node's direct children: the Rust equivalent of Python
+    /// `Screen.compose()`. Called once when the screen is mounted.
+    ///
+    /// Defaults to the single [`Screen::compose`] body. Override this to
+    /// compose children directly under the screen node, so the screen's own
+    /// CSS (`layout`, `align`, `grid-size`, child combinators) applies to them
+    /// exactly as in Python. When overridden, [`Screen::compose`] is not used.
+    fn compose_children(&self) -> crate::compose::ComposeResult {
+        vec![crate::compose::ChildDecl::new(self.compose())]
+    }
 
     /// CSS stylesheet for this screen (optional).
     fn css(&self) -> Option<&str> {
@@ -283,6 +304,16 @@ const SCREEN_ALIASES: &[&str] = &["Screen"];
 /// (`App::drain_screen_dismissals`) and pops the screen on the next loop pass.
 type DismissSlot = Arc<Mutex<Option<ScreenResult>>>;
 
+/// Body used when a [`Screen`] overrides neither [`Screen::compose`] nor
+/// [`Screen::compose_children`]: renders nothing.
+struct EmptyScreenBody;
+
+impl Widget for EmptyScreenBody {
+    fn render(&self, _console: &Console, _options: &ConsoleOptions) -> Segments {
+        Segments::new()
+    }
+}
+
 /// Handle to a [`Screen`]'s handler surface, shared between the screen-tree
 /// root host and the owning [`ScreenEntry`].
 ///
@@ -305,7 +336,9 @@ struct ScreenHost {
     /// `Screen::style_type()` at push time so CSS rules keyed on the concrete
     /// screen type match the screen root (Python `_css_type_names` parity).
     screen_type: &'static str,
-    child: Option<Box<dyn Widget>>,
+    /// The screen's direct children (from [`Screen::compose_children`]),
+    /// handed to the mount path on the first `compose()`.
+    children: crate::compose::ComposeResult,
     screen: SharedScreen,
     dismiss_slot: DismissSlot,
 }
@@ -314,14 +347,14 @@ impl ScreenHost {
     fn new(
         modal: bool,
         screen_type: &'static str,
-        child: Box<dyn Widget>,
+        children: crate::compose::ComposeResult,
         screen: SharedScreen,
         dismiss_slot: DismissSlot,
     ) -> Self {
         Self {
             modal,
             screen_type,
-            child: Some(child),
+            children,
             screen,
             dismiss_slot,
         }
@@ -334,11 +367,7 @@ impl Widget for ScreenHost {
     }
 
     fn compose(&mut self) -> crate::compose::ComposeResult {
-        self.child
-            .take()
-            .into_iter()
-            .map(crate::compose::ChildDecl::new)
-            .collect()
+        std::mem::take(&mut self.children)
     }
 
     fn style_type(&self) -> &'static str {
@@ -438,7 +467,7 @@ impl ScreenStack {
     /// Push a screen onto the stack.
     ///
     /// - Calls `on_suspend` on the previously active screen (if any).
-    /// - Builds the widget tree from `screen.compose()`.
+    /// - Builds the widget tree from `screen.compose_children()`.
     /// - Parses the screen's CSS (if any).
     /// - Calls `on_mount` on the new screen.
     pub fn push(&mut self, screen: Box<dyn Screen>) {
@@ -539,13 +568,13 @@ impl ScreenStack {
         // composed children/declarations into the arena like the app root path.
         let modal = screen.is_modal();
         let screen_type = screen.style_type();
-        let body = screen.compose();
+        let children = screen.compose_children();
         let shared: SharedScreen = Arc::new(Mutex::new(screen));
         let dismiss_slot: DismissSlot = Arc::new(Mutex::new(None));
         let root_widget = Box::new(ScreenHost::new(
             modal,
             screen_type,
-            body,
+            children,
             shared.clone(),
             dismiss_slot.clone(),
         ));

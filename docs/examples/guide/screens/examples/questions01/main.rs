@@ -13,43 +13,8 @@
 //!   `App::push_screen_wait(...)` and branches on the returned result, posting
 //!   the notification back onto the UI thread via `App::call_from_thread`.
 
-use rich_rs::Segments;
 use textual::compose;
 use textual::prelude::*;
-
-// ---------------------------------------------------------------------------
-// QuestionScreen root widget
-// ---------------------------------------------------------------------------
-
-struct QuestionScreenRoot {
-    question: String,
-}
-
-impl QuestionScreenRoot {
-    fn new(question: impl Into<String>) -> Self {
-        Self {
-            question: question.into(),
-        }
-    }
-}
-
-impl Widget for QuestionScreenRoot {
-    fn style_type(&self) -> &'static str {
-        "QuestionScreen"
-    }
-
-    fn compose(&mut self) -> ComposeResult {
-        compose![
-            Label::new(&self.question),
-            Button::success("Yes").id("yes"),
-            Button::new("No").id("no")
-        ]
-    }
-
-    fn render(&self, _console: &rich_rs::Console, _options: &rich_rs::ConsoleOptions) -> Segments {
-        Segments::new()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // QuestionScreen
@@ -76,8 +41,15 @@ impl Screen for QuestionScreen {
         "QuestionScreen"
     }
 
-    fn compose(&self) -> Box<dyn Widget> {
-        Box::new(QuestionScreenRoot::new(&self.question))
+    /// Python `QuestionScreen.compose`: the Label and both Buttons are direct
+    /// children of the screen, so the screen's `layout: grid` and
+    /// `QuestionScreen > Label` rules apply to them.
+    fn compose_children(&self) -> ComposeResult {
+        compose![
+            Label::new(&self.question),
+            Button::success("Yes").id("yes"),
+            Button::new("No").id("no")
+        ]
     }
 
     fn css(&self) -> Option<&str> {

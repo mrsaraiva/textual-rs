@@ -7,6 +7,21 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `Screen::compose_children`
+
+- **`Screen::compose_children()`** composes children directly under the
+  screen node, the Rust equivalent of Python `Screen.compose`. Before, a
+  screen could only mount a single `compose()` body widget, and ports gave
+  that body the screen's CSS type so `MyScreen > Label` would match. Screen
+  rules then applied twice: in `guide/screens/questions01` the screen's
+  `layout: grid; grid-size: 2 2` ran on both the screen and the body, so the
+  `width: 1fr` Buttons were 26 cells wide instead of filling their 56-cell
+  column. `questions01` now uses `compose_children` and matches Python
+  cell-for-cell (its `pty_interactive` case is no longer ignored).
+- `Screen::compose()` now has a default (an empty body) and is still used
+  when `compose_children` is not overridden, so existing screens are
+  unchanged.
+
 ### Added: `Markdown::append` and `MarkdownStream`
 
 Ports Python Textual's `Markdown.append`, `Markdown.get_stream` and
