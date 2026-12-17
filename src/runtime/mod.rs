@@ -206,6 +206,13 @@ fn ansi_color_from_env(value: Option<&str>) -> Option<bool> {
     }
 }
 
+/// Python `App.no_color = environ.pop("NO_COLOR", None) is not None`: any
+/// `NO_COLOR` value (even empty) enables it. `TEXTUAL_APP_NOCOLOR=1` is kept
+/// as the older Rust-only switch.
+fn no_color_from_env(no_color_set: bool, textual_app_nocolor: Option<&str>) -> bool {
+    no_color_set || textual_app_nocolor == Some("1")
+}
+
 /// Snapshot-style query result over arena node ids.
 #[derive(Debug, Clone)]
 pub struct DomQuery {
@@ -702,6 +709,9 @@ pub struct App {
     /// Cached `ansi` flag of the active named theme (Python
     /// `App.current_theme.ansi`), refreshed on every theme switch.
     theme_ansi: bool,
+    /// Python `App.no_color`: `NO_COLOR` was set at startup (any value).
+    /// Drives the `:nocolor` pseudo and the `NoColor`/`Monochrome` line
+    /// filter. `TEXTUAL_APP_NOCOLOR=1` is an older Rust-only alias.
     app_nocolor: bool,
     /// Focused widget snapshot captured when app loses terminal focus.
     ///
@@ -955,9 +965,9 @@ impl App {
             app_inline: false,
             ansi_color: ansi_color_from_env(std::env::var("TEXTUAL_APP_ANSI").ok().as_deref()),
             theme_ansi: false,
-            app_nocolor: matches!(
+            app_nocolor: no_color_from_env(
+                std::env::var_os("NO_COLOR").is_some(),
                 std::env::var("TEXTUAL_APP_NOCOLOR").ok().as_deref(),
-                Some("1")
             ),
             last_focused_on_app_blur: None,
             last_binding_hints: Vec::new(),
@@ -1419,8 +1429,8 @@ impl App {
     /// Configure runtime pseudo-class state used by CSS selectors.
     ///
     /// This controls `:inline`, `:ansi`, and `:nocolor` matching during style
-    /// resolution. Defaults are `inline=false`, `nocolor` from
-    /// `TEXTUAL_APP_NOCOLOR` at startup, and `ansi` following
+    /// resolution. Defaults are `inline=false`, `nocolor` from `NO_COLOR`
+    /// (or `TEXTUAL_APP_NOCOLOR=1`) at startup, and `ansi` following
     /// [`App::native_ansi_color`].
     ///
     /// The `ansi` argument is an explicit override: it is equivalent to
@@ -1429,7 +1439,12 @@ impl App {
     /// [`App::set_ansi_color`] with `None` to follow the theme again.
     pub fn set_css_runtime_pseudos(&mut self, inline: bool, ansi: bool, nocolor: bool) {
         self.app_inline = inline;
-        self.app_nocolor = nocolor;
+        if self.app_nocolor != nocolor {
+            self.app_nocolor = nocolor;
+            // `:nocolor` rules may (un)match and the `NO_COLOR` line filter
+            // flips, so every line must be restyled and re-filtered.
+            self.invalidate_for_native_ansi_change();
+        }
         self.set_ansi_color(Some(ansi));
     }
 
@@ -7236,6 +7251,17 @@ mod tests {
         assert_eq!(ansi_color_from_env(Some("")), None);
         assert_eq!(ansi_color_from_env(Some("yes")), None);
         assert_eq!(ansi_color_from_env(None), None);
+    }
+
+    #[test]
+    fn no_color_env_matches_python_presence_check() {
+        // Python: `environ.pop("NO_COLOR", None) is not None`, so any value
+        // (even empty) enables it.
+        assert!(no_color_from_env(true, None));
+        assert!(!no_color_from_env(false, None));
+        // The older Rust-only switch still works.
+        assert!(no_color_from_env(false, Some("1")));
+        assert!(!no_color_from_env(false, Some("0")));
     }
 
     #[test]

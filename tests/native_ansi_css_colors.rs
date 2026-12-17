@@ -177,3 +177,43 @@ fn ansi_theme_tokens_are_native_and_theme_switch_round_trips() {
     })
     .unwrap();
 }
+
+#[test]
+fn no_color_is_monochrome_in_truecolor_and_default_in_native_mode() {
+    let _lock = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = RestoreDefaultTheme;
+    ProbeApp {
+        theme: "textual-dark",
+        ansi_color: None,
+    }
+    .run_test(|pilot| {
+        // Python `Monochrome`: gray = round(0.2126 r + 0.7152 g + 0.0722 b).
+        pilot.app_mut().set_css_runtime_pseudos(false, false, true);
+        pilot.pause()?;
+        let app = pilot.app();
+        assert_eq!(colors(app, BLUE), (rgb(54, 54, 54), rgb(9, 9, 9)));
+        assert_eq!(
+            colors(app, PRIMARY),
+            (rgb(224, 224, 224), rgb(101, 101, 101))
+        );
+
+        // Python `NoColor` (native mode): terminal default fg and bg.
+        pilot.app_mut().set_css_runtime_pseudos(false, true, true);
+        pilot.pause()?;
+        let app = pilot.app();
+        for row in [BLUE, DEFAULT, PRIMARY, HALF] {
+            assert_eq!(
+                colors(app, row),
+                (Some(SimpleColor::Default), Some(SimpleColor::Default)),
+                "row {row}"
+            );
+        }
+
+        // Clearing the flag restores the colors.
+        pilot.app_mut().set_css_runtime_pseudos(false, false, false);
+        pilot.pause()?;
+        assert_truecolor_textual_dark(pilot.app());
+        Ok(())
+    })
+    .unwrap();
+}

@@ -7,6 +7,17 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: `NO_COLOR` support (Python `App.no_color`)
+
+- Setting `NO_COLOR` (any value) now enables the `:nocolor` pseudo-class and
+  Python's line filter: in native-ANSI mode `NoColor` (every cell gets the
+  terminal default fg and bg), otherwise `Monochrome` (each color becomes
+  its gray, `round(0.2126 r + 0.7152 g + 0.0722 b)`). `TEXTUAL_APP_NOCOLOR=1`
+  still works.
+- `App::set_css_runtime_pseudos` restyles and repaints when `nocolor`
+  changes. The filter follows the live native-ANSI mode (Python picks it once
+  at startup).
+
 ### Fixed: native ANSI mode emits CSS `ansi_*` colors as ANSI (Python `Color.ansi`)
 
 - **`style::Color` carries an ANSI tag** (`pub ansi: Option<AnsiColor>`,

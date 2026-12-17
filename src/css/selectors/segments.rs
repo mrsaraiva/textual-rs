@@ -26,9 +26,9 @@ pub(crate) fn apply_style_to_segments(
     // `ansi_default` surfaces of the ANSI themes. Resolve it once per call, and
     // only in native mode, so the truecolor path does no extra work.
     //
-    // `ansi_default` has no `SimpleColor::Default` form in `style::Color` yet,
-    // so that surface is emitted as its flattened RGB value. Cells whose bg is
-    // exactly that value (content widgets bake the surface into their
+    // That surface is emitted as `parent_bg.to_simple_opaque()` (in native
+    // mode `SimpleColor::Default` for an `ansi_default` surface). Cells whose
+    // bg is exactly that value (content widgets bake the surface into their
     // segments) are therefore the default-background cells, the same
     // own-surface test the `background-tint` pass below uses.
     let terminal_default_surface = if style.text_opacity.is_some_and(|o| o < 100)
@@ -341,6 +341,118 @@ pub(crate) fn apply_ansi_truecolor_to_segments(segments: Segments) -> Segments {
             seg
         })
         .collect()
+}
+
+/// Rust analog of the `NO_COLOR` line filter Python appends after
+/// `ANSIToTruecolor` (`App.__init__`: `NoColor() if self.native_ansi_color
+/// else Monochrome()`), active when the app's `:nocolor` flag is set
+/// (`NO_COLOR` in the environment).
+///
+/// - Native-ANSI mode (Python `NoColor`): every styled segment gets the
+///   terminal default foreground and background.
+/// - Otherwise (Python `Monochrome`): each foreground/background becomes its
+///   gray (`round(0.2126 r + 0.7152 g + 0.0722 b)`, Python `Color.monochrome`
+///   with banker's rounding). Colors still indexed after the truecolor pass are
+///   resolved through rich's palette first; the terminal default is kept.
+///
+/// Python fixes the filter at startup from the then-current
+/// `native_ansi_color`; Rust picks it per render from the live mode, which is
+/// the same at startup and follows a later theme switch.
+pub(crate) fn apply_no_color_to_segments(segments: Segments) -> Segments {
+    let pseudos = super::context::app_runtime_pseudos();
+    if !pseudos.nocolor {
+        return segments;
+    }
+    let native = pseudos.ansi;
+    segments
+        .into_iter()
+        .map(|mut seg| {
+            if seg.control.is_some() {
+                return seg;
+            }
+            let Some(mut style) = seg.style else {
+                return seg;
+            };
+            if native {
+                style.color = Some(rich_rs::SimpleColor::Default);
+                style.bgcolor = Some(rich_rs::SimpleColor::Default);
+            } else {
+                style.color = style.color.map(monochrome_simple);
+                style.bgcolor = style.bgcolor.map(monochrome_simple);
+            }
+            seg.style = Some(style);
+            seg
+        })
+        .collect()
+}
+
+/// Python `Color.monochrome` for an emitted rich color (default kept as is).
+fn monochrome_simple(color: rich_rs::SimpleColor) -> rich_rs::SimpleColor {
+    if matches!(color, rich_rs::SimpleColor::Default) {
+        return color;
+    }
+    let c = crate::style::color_from_simple(color);
+    let gray = (f64::from(c.r) * 0.2126 + f64::from(c.g) * 0.7152 + f64::from(c.b) * 0.0722)
+        .round_ties_even()
+        .clamp(0.0, 255.0) as u8;
+    rich_rs::SimpleColor::Rgb {
+        r: gray,
+        g: gray,
+        b: gray,
+    }
+}
+
+#[cfg(test)]
+mod no_color_tests {
+    use super::apply_no_color_to_segments;
+    use super::super::context::{AppRuntimePseudos, set_app_runtime_pseudos};
+    use rich_rs::{Segment, Segments, SimpleColor};
+
+    fn styled(color: SimpleColor, bg: SimpleColor) -> Segments {
+        let style = rich_rs::Style::new().with_color(color).with_bgcolor(bg);
+        vec![Segment::styled("x", style)].into()
+    }
+
+    fn first_style(segments: Segments) -> rich_rs::Style {
+        segments.into_iter().next().unwrap().style.unwrap()
+    }
+
+    const RED: SimpleColor = SimpleColor::Rgb { r: 255, g: 0, b: 0 };
+    const BLUE: SimpleColor = SimpleColor::Rgb { r: 0, g: 0, b: 255 };
+
+    #[test]
+    fn inactive_without_nocolor() {
+        let _guard = set_app_runtime_pseudos(AppRuntimePseudos::default());
+        let out = first_style(apply_no_color_to_segments(styled(RED, BLUE)));
+        assert_eq!((out.color, out.bgcolor), (Some(RED), Some(BLUE)));
+    }
+
+    #[test]
+    fn truecolor_mode_is_monochrome() {
+        let _guard = set_app_runtime_pseudos(AppRuntimePseudos {
+            nocolor: true,
+            ..Default::default()
+        });
+        let out = first_style(apply_no_color_to_segments(styled(RED, BLUE)));
+        // Python: round(255 * 0.2126) = 54, round(255 * 0.0722) = round(18.411) = 18.
+        assert_eq!(out.color, Some(SimpleColor::Rgb { r: 54, g: 54, b: 54 }));
+        assert_eq!(out.bgcolor, Some(SimpleColor::Rgb { r: 18, g: 18, b: 18 }));
+    }
+
+    #[test]
+    fn native_mode_is_no_color() {
+        let _guard = set_app_runtime_pseudos(AppRuntimePseudos {
+            nocolor: true,
+            ansi: true,
+            ..Default::default()
+        });
+        let out = first_style(apply_no_color_to_segments(styled(
+            SimpleColor::Standard(4),
+            BLUE,
+        )));
+        assert_eq!(out.color, Some(SimpleColor::Default));
+        assert_eq!(out.bgcolor, Some(SimpleColor::Default));
+    }
 }
 
 #[cfg(test)]

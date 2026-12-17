@@ -20,7 +20,7 @@ pub(crate) use selectors::{
     Combinator, SelectorChain, SelectorMeta, ancestor_selector_fingerprint,
     apply_display_visibility_to_tree, component_style_to_rich, component_surface_bg,
     resolve_component_rich_style,
-    apply_ansi_truecolor_to_segments,
+    apply_ansi_truecolor_to_segments, apply_no_color_to_segments,
     apply_style_to_segments, apply_widget_opacity_to_segments, begin_style_render_pass,
     current_ancestor_composited_background, current_composited_background, current_host_style,
     cover_selector_meta, current_parent_style, current_self_style,
