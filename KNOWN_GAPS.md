@@ -126,6 +126,14 @@ Added during the 1.2 upstream sync (2026-12-16):
   rich-renderable indexed colors and `dim` reach the terminal natively, but CSS/theme `ansi_*`
   names (and `ansi_default`) still resolve to RGB. Needs ANSI-preserving colors in
   `style::Color`. `NO_COLOR` -> `NoColor`/`Monochrome` selection is also not ported.
+- **Kitty "report all keys" is opt-in, not the default (crossterm limit):** Python 8.2.7 pushes
+  kitty flags 1|8|16 (disambiguate, report all keys, report associated text). crossterm 0.28 and
+  the latest 0.29 have no `REPORT_ASSOCIATED_TEXT` and their CSI-u parser drops the text field,
+  so with "report all keys" AltGr, dead-key and compose text would be lost. textual-rs therefore
+  defaults to disambiguate only and offers `TEXTUAL_KEYBOARD_PROTOCOL=all` (flags 1|4|8, with
+  alternate keys so shifted keys keep their text). The Python 8.2.8 multi-codepoint fix lives in
+  the same text field. Closing this needs our own CSI-u parsing (a raw input reader) or a
+  crossterm release that parses associated text; a crossterm bump alone does not help today.
 - **`Markdown` table-of-contents update on append:** a standalone `Markdown` does not post a
   table-of-contents update when appended headings change (Python does).
 - **`pty_interactive` load flakiness:** the shared stable-frame wait gives up after 320 ms of
