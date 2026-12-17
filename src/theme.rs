@@ -123,14 +123,14 @@ const TEXT_STYLE_DEFAULTS: [(&str, &str); 12] = [
     ("block-cursor-text-style", "bold"),
     ("block-cursor-blurred-text-style", "none"),
     ("link-style", "underline"),
-    ("link-style-hover", "bold"),
+    ("link-style-hover", "bold not underline"),
     ("input-cursor-text-style", "none"),
     ("markdown-h1-text-style", "bold"),
     ("markdown-h2-text-style", "underline"),
     ("markdown-h3-text-style", "bold"),
-    ("markdown-h4-text-style", "italic"),
-    ("markdown-h5-text-style", "italic"),
-    ("markdown-h6-text-style", "dim"),
+    ("markdown-h4-text-style", "bold underline"),
+    ("markdown-h5-text-style", "bold"),
+    ("markdown-h6-text-style", "bold"),
     ("button-focus-text-style", "b reverse"),
 ];
 

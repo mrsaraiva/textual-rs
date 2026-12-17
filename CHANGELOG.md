@@ -21,6 +21,10 @@ until the API stabilizes.
   Before, a fixed table ignored the theme.
 - Style-flag values accept Python's `b`, `i` and `u` abbreviations
   (`text-style: b reverse`).
+- The truecolor defaults now match Python `ColorSystem._generate`:
+  `markdown-h4-text-style` is `bold underline` (was `italic`), `markdown-h5`
+  and `markdown-h6` are `bold` (were `italic` and `dim`), and
+  `link-style-hover` is `bold not underline`.
 
 ### Fixed: `App::set_theme_by_name` repaints on its own
 
