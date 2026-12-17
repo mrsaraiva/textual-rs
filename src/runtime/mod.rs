@@ -730,6 +730,8 @@ pub struct App {
     /// Screen-level text selection (Python `Screen.selections` and select
     /// state); see `runtime/selection.rs`.
     screen_selection: selection::ScreenSelection,
+    /// Python `App.ALLOW_SELECT`.
+    allow_select: bool,
     /// Python `App.ENABLE_SELECT_AUTO_SCROLL`.
     enable_select_auto_scroll: bool,
     /// Python `App.SELECT_AUTO_SCROLL_LINES`.
@@ -981,6 +983,7 @@ impl App {
             notifications_dirty: false,
             clipboard: None,
             screen_selection: selection::ScreenSelection::default(),
+            allow_select: true,
             enable_select_auto_scroll: selection::DEFAULT_ENABLE_SELECT_AUTO_SCROLL,
             select_auto_scroll_lines: selection::DEFAULT_SELECT_AUTO_SCROLL_LINES,
             select_auto_scroll_speed: selection::DEFAULT_SELECT_AUTO_SCROLL_SPEED,

@@ -1,7 +1,8 @@
 //! Regression: the built-in `Content` text widgets (`Static`, `Label`) take
 //! part in screen text selection, as in Python (`Widget.get_selection` /
 //! `selection_updated` on a `Content` visual, the `screen--selection`
-//! highlight).
+//! highlight), and the `App.ALLOW_SELECT` / `Screen.ALLOW_SELECT` switches turn
+//! selection off.
 
 #![cfg(test)]
 
@@ -37,17 +38,22 @@ fn frame_snapshot(app: &App) -> Vec<(String, Option<rich_rs::Style>)> {
     cells
 }
 
-struct TextWidgetsApp;
+struct TextWidgetsApp {
+    allow_screen_select: bool,
+}
 
 impl TextWidgetsApp {
     fn new() -> Self {
-        Self
+        Self {
+            allow_screen_select: true,
+        }
     }
 }
 
 impl TextualApp for TextWidgetsApp {
     fn compose(&mut self) -> AppRoot {
         AppRoot::new()
+            .with_allow_select(self.allow_screen_select)
             .with_child(Static::new("Hello [b]world[/b]").id("static"))
             .with_child(Label::new("First label").with_id("first"))
             .with_child(Label::new("Second label").with_id("second"))
@@ -172,4 +178,79 @@ fn highlight_follows_the_word_wrap() {
         Ok(())
     })
     .unwrap();
+}
+
+/// Python `App.ALLOW_SELECT = False`: no selection anywhere.
+#[test]
+fn app_allow_select_false_disables_selection() {
+    crate::run_test_sized(TextWidgetsApp::new(), 30, 8, |pilot| {
+        assert!(pilot.app().allow_select());
+        pilot.app_mut().set_allow_select(false);
+        let before = frame_snapshot(pilot.app());
+        pilot.mouse_down(2, 0)?;
+        pilot.mouse_up(8, 2)?;
+        assert_eq!(selected(pilot.app()), None);
+        assert!(frame_snapshot(pilot.app()) == before);
+
+        pilot.app_mut().set_allow_select(true);
+        pilot.mouse_down(2, 0)?;
+        pilot.mouse_up(8, 0)?;
+        assert_eq!(selected(pilot.app()).as_deref(), Some("llo wor"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Python `Screen.ALLOW_SELECT = False` on the main screen.
+#[test]
+fn main_screen_allow_select_false_disables_selection() {
+    let app = TextWidgetsApp {
+        allow_screen_select: false,
+    };
+    crate::run_test_sized(app, 30, 8, |pilot| {
+        pilot.mouse_down(2, 0)?;
+        pilot.mouse_up(8, 2)?;
+        assert_eq!(selected(pilot.app()), None);
+        Ok(())
+    })
+    .unwrap();
+}
+
+struct LabelScreen {
+    allow_select: bool,
+}
+
+impl crate::screen::Screen for LabelScreen {
+    fn compose(&self) -> Box<dyn crate::widgets::Widget> {
+        Box::new(Label::new("Screen text").with_id("screen-label"))
+    }
+
+    fn is_modal(&self) -> bool {
+        false
+    }
+
+    fn allow_select(&self) -> bool {
+        self.allow_select
+    }
+}
+
+/// Python `Screen.ALLOW_SELECT` on a pushed screen.
+#[test]
+fn pushed_screen_allow_select_switch() {
+    for allow in [true, false] {
+        crate::run_test_sized(TextWidgetsApp::new(), 30, 8, |pilot| {
+            pilot.app_mut().push_screen(Box::new(LabelScreen {
+                allow_select: allow,
+            }));
+            pilot.pause()?;
+            let label = pilot.app().query_one("#screen-label").expect("label");
+            let (x0, y0, _, _) = pilot.app().node_screen_rect(label).expect("rect");
+            pilot.mouse_down(x0, y0)?;
+            pilot.mouse_up(x0 + 5, y0)?;
+            let expected = allow.then(|| "Screen".to_string());
+            assert_eq!(selected(pilot.app()), expected, "allow_select={allow}");
+            Ok(())
+        })
+        .unwrap();
+    }
 }

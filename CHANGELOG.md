@@ -7,6 +7,22 @@ until the API stabilizes.
 
 ## [Unreleased]
 
+### Added: App and Screen `ALLOW_SELECT` switches
+
+Python gates text selection on `widget.allow_select and
+screen.allow_select and app.ALLOW_SELECT`. The two outer switches are now
+available:
+
+- `App::set_allow_select(bool)` / `App::allow_select()` (Python
+  `App.ALLOW_SELECT`, default `true`).
+- `Screen::allow_select()` for pushed screens and
+  `AppRoot::with_allow_select(bool)` for the app's main screen (Python
+  `Screen.ALLOW_SELECT`, default `true`).
+
+When either is off, presses and drags (including double and triple clicks)
+do not start a selection. A pushed screen's root now allows selection by
+default, as Python's `Screen` does.
+
 ### Added: `Static` and `Label` take part in text selection (Python parity)
 
 As in Python (`ALLOW_SELECT` is `True` for `Static` / `Label`, and their

@@ -305,6 +305,35 @@ impl<'a> SelectGeometry<'a> {
             && self.tree.get(node).is_some_and(|n| n.widget.allow_select())
     }
 
+    /// The screen node of this tree (Python `widget.screen`): the first node
+    /// in tree order whose CSS type is `Screen` (the app's `AppRoot`, or a
+    /// pushed screen's root host).
+    fn screen_node(&self) -> Option<NodeId> {
+        let is_screen = |node: NodeId| {
+            self.tree.get(node).is_some_and(|n| {
+                n.widget.style_type() == "Screen"
+                    || n.widget.style_type_aliases().contains(&"Screen")
+            })
+        };
+        let root = self.tree.root()?;
+        let mut queue = std::collections::VecDeque::from([root]);
+        while let Some(node) = queue.pop_front() {
+            if is_screen(node) {
+                return Some(node);
+            }
+            queue.extend(self.tree.children(node).iter().copied());
+        }
+        None
+    }
+
+    /// Python `Screen.allow_select` for the active screen (`True` when the
+    /// tree has no screen node).
+    fn screen_allows_select(&self) -> bool {
+        self.screen_node()
+            .and_then(|node| self.tree.get(node))
+            .is_none_or(|n| n.widget.allow_select())
+    }
+
     /// Python `Widget.is_container`: the node has DOM children. Scrollbar
     /// lanes are runtime chrome (not DOM children in Python) and don't count.
     fn is_container(&self, node: NodeId) -> bool {
@@ -957,6 +986,11 @@ impl App {
             }
         };
         self.screen_selection.down_click_count = click_count;
+        if !self.selection_allowed() {
+            // Python: no select state (and no double/triple-click select)
+            // unless `self.app.ALLOW_SELECT and self.screen.allow_select`.
+            return;
+        }
         let multi_click_range = match (target, click_count) {
             (Some(target), 2) => {
                 let (x, y) = self.content_local_coords_auto(target, screen_x, screen_y);
@@ -1182,6 +1216,31 @@ impl App {
                 scroll_duration: None,
             },
         ))
+    }
+
+    /// Python `self.app.ALLOW_SELECT and self.screen.allow_select`: whether
+    /// text selection may start on the active screen.
+    fn selection_allowed(&self) -> bool {
+        self.allow_select
+            && self
+                .active_widget_tree()
+                .is_none_or(|tree| SelectGeometry::new(tree).screen_allows_select())
+    }
+
+    /// Enable or disable text selection for the whole app (Python
+    /// `App.ALLOW_SELECT`, default `true`). When off, presses and drags do not
+    /// select text; per-screen and per-widget switches are
+    /// [`Screen::allow_select`](crate::screen::Screen::allow_select),
+    /// [`AppRoot::with_allow_select`](crate::widgets::AppRoot::with_allow_select)
+    /// and [`Selectable::allow_select`](crate::widgets::Selectable::allow_select).
+    pub fn set_allow_select(&mut self, allow: bool) {
+        self.allow_select = allow;
+    }
+
+    /// Whether text selection is enabled for the app. See
+    /// [`App::set_allow_select`].
+    pub fn allow_select(&self) -> bool {
+        self.allow_select
     }
 
     /// Enable or disable auto-scrolling while drag-selecting near the top or

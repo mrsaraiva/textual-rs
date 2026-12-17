@@ -40,6 +40,8 @@ pub struct AppRoot {
     /// `.with_id()`/`.with_classes()` metadata on declared children reaches the
     /// mounted node.
     child_decl_meta: Vec<crate::widgets::ChildDeclMeta>,
+    /// Python `Screen.ALLOW_SELECT` for the app's main screen.
+    allow_select: bool,
 }
 
 #[cfg(test)]
@@ -99,7 +101,17 @@ impl AppRoot {
             last_layout_width: 0,
             child_handle_sinks: Vec::new(),
             child_decl_meta: Vec::new(),
+            allow_select: true,
         }
+    }
+
+    /// Enable or disable text selection on the app's main screen (Python
+    /// `Screen.ALLOW_SELECT`, default `true`). Pushed screens use
+    /// [`Screen::allow_select`](crate::screen::Screen::allow_select); the
+    /// app-wide switch is [`App::set_allow_select`](crate::App::set_allow_select).
+    pub fn with_allow_select(mut self, allow: bool) -> Self {
+        self.allow_select = allow;
+        self
     }
 
     pub fn with_child(mut self, child: impl Widget + 'static) -> Self {
@@ -440,7 +452,7 @@ impl crate::widgets::Layout for AppRoot {
 /// no content offsets of its own (`selection_at` stays `None`).
 impl crate::widgets::Selectable for AppRoot {
     fn allow_select(&self) -> bool {
-        true
+        self.allow_select
     }
 }
 
